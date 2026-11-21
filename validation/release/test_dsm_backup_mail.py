@@ -24,18 +24,21 @@ class Transport(unittest.TestCase):
     def setUp(self):
         self.cfg = {"project": "test-site", "instance": "local-fixture"}
         self.address = "dsm-test+owner@example.org"
+        self.sender = "configured-nas@example.net"
 
     def test_single_recipient_and_no_options_or_headers_from_inputs(self):
         for bad in ("-C@other.test", "a@x.y,b@x.y", "name <a@x.y>", "a@x.y\nBcc: hidden@x.y",
                     "a..b@example.org", "a@x..y", "a@legacy", "", None):
             self.assertFalse(mail.valid_recipient(bad), bad)
-        with patch.object(subprocess, "run", return_value=Mock(returncode=0)) as send:
+        with (patch.object(subprocess, "run", return_value=Mock(returncode=0)) as send,
+              patch.object(mail, "configured_sender", return_value=self.sender)):
             mail.submit(host, self.cfg, self.address, "event1", "整站备份失败", "时间和原因")
             argv = send.call_args.args[0]
-            self.assertEqual(argv, ["/usr/bin/ssmtp", self.address])
+            self.assertEqual(argv, ["/usr/bin/ssmtp", "-f", self.sender, self.address])
             raw = send.call_args.kwargs["input"]
             parsed = BytesParser(policy=policy.default).parsebytes(raw)
             self.assertEqual(parsed["To"], self.address)
+            self.assertEqual(parsed["From"], self.sender)
             self.assertIn("整站备份失败", parsed["Subject"])
             self.assertEqual(parsed.get_content().strip(), "时间和原因")
             self.assertNotIn("Bcc", parsed)
@@ -47,11 +50,24 @@ class Transport(unittest.TestCase):
             self.assertEqual(send.call_count, 2)
 
     def test_transient_and_permanent_transport_errors_surface_without_relay_text(self):
-        with patch.object(subprocess, "run", side_effect=[Mock(returncode=1),
-                subprocess.TimeoutExpired("ssmtp-fixture", 45), FileNotFoundError()]):
-            for _ in range(3):
-                with self.assertRaisesRegex(host.HostError, "^backup_mail_delivery_failed$"):
+        with (patch.object(subprocess, "run", side_effect=[
+                Mock(returncode=1, stderr=b"denied 535 5.7.8 fixture@example.net private auth text"),
+                Mock(returncode=1, stderr=b"ssmtp: Cannot open private.mail.host:25"),
+                Mock(returncode=1, stderr=b"unexpected private mail relay text"),
+                subprocess.TimeoutExpired("ssmtp-fixture", 45), FileNotFoundError()]),
+              patch.object(mail, "configured_sender", return_value=self.sender)):
+            for code in ("auth_failed", "connection_failed", "delivery_failed", "connection_timeout", "program_missing"):
+                with self.assertRaisesRegex(host.HostError, "^backup_mail_" + code + "$"):
                     mail.submit(host, self.cfg, self.address, "evt", "备份失败", "")
+
+    def test_from_uses_dsm_sender_field_only(self):
+        with patch.object(mail, "dsm_notification_settings",
+                          return_value={"sender_mail": self.sender, "mail": [self.address]}):
+            self.assertEqual(mail.configured_sender(host), self.sender)
+        for cfg in ({"mail": [self.address]}, {"sender_mail": "a@b.test\nBcc: injected@example.net"}):
+            with patch.object(mail, "dsm_notification_settings", return_value=cfg):
+                with self.assertRaisesRegex(host.HostError, "backup_mail_sender_missing"):
+                    mail.configured_sender(host)
 
     def test_only_unique_dsm_recipient_is_adopted_never_the_sender(self):
         def profiles(*emails):
@@ -151,10 +167,14 @@ class Transport(unittest.TestCase):
             path = queue / (event + ".json")
             host.atomic_file(path, host.encoded(row), 0o600)
             with (patch.object(subprocess, "run", side_effect=[Mock(returncode=1), Mock(returncode=0)]) as send,
+                  patch.object(mail, "configured_sender", return_value=self.sender),
                   patch.object(host, "first_unbacked", create=True, return_value=None) as reader,
                   patch("builtins.print")):
                 with self.assertRaisesRegex(host.HostError, "backup_mail_delivery_failed"):
                     mail.deliver(host, state, cfg, event)
+                error = json.loads((state / "backup-mail-last-error.json").read_text())
+                self.assertEqual(set(error), {"event_id", "at", "code"})
+                self.assertEqual((error["event_id"], error["code"]), (event, "backup_mail_delivery_failed"))
                 self.assertTrue(path.exists())
                 self.assertEqual(mail.deliver(host, state, cfg, event), 0)
                 self.assertTrue(path.exists())

@@ -109,11 +109,40 @@ def recipient(host, state, cfg):
     return row["recipient"]
 
 
+def configured_sender(host):
+    try:
+        settings = dsm_notification_settings(host, "Mail.Conf", "get")
+    except host.HostError as exc:
+        raise host.HostError("backup_mail_sender_missing") from exc
+    sender = settings.get("sender_mail") if settings else None
+    host.require(valid_recipient(sender), "backup_mail_sender_missing")
+    return sender
+
+
+def relay_error(detail):
+    # Never return relay-supplied text. Error replies may repeat an address,
+    # hostname or authentication information from the NAS.
+    value = detail.lower() if isinstance(detail, bytes) else b""
+    if re.search(rb"\b(530|534|535|538)\b|authentication failed|authorization failed", value):
+        return "backup_mail_auth_failed"
+    if b"cannot open" in value and b"conf" in value:
+        return "backup_mail_config_missing"
+    if b"certificate" in value or b"ssl" in value or b"tls" in value:
+        return "backup_mail_tls_failed"
+    if b"cannot open" in value or b"connect" in value or b"resolve" in value:
+        return "backup_mail_connection_failed"
+    if re.search(rb"\b55[0-4]\b|sender rejected|recipient rejected", value):
+        return "backup_mail_rejected"
+    return "backup_mail_delivery_failed"
+
+
 def submit(host, cfg, address, key, subject, body):
     # Use one explicit envelope recipient. No shell, recipient options, header
     # extraction, user-controlled headers or project copy of DSM credentials.
     host.require(valid_recipient(address), "invalid_backup_mail_recipient")
+    sender = configured_sender(host)
     message = EmailMessage(policy=policy.SMTP.clone(linesep="\n"))
+    message["From"] = sender
     message["To"] = address
     message["Date"] = formatdate(localtime=False, usegmt=True)
     token = hashlib.sha256((cfg["instance"] + ":" + key).encode("ascii")).hexdigest()
@@ -121,12 +150,17 @@ def submit(host, cfg, address, key, subject, body):
     message["Subject"] = "往来有礼 · " + cfg["project"] + " · " + subject
     message.set_content(body, charset="utf-8", cte="base64")
     try:
-        sent = subprocess.run([SSMTP, address], input=message.as_bytes(),
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
+        sent = subprocess.run([SSMTP, "-f", sender, address], input=message.as_bytes(),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45,
                               env=ENV)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except FileNotFoundError as exc:
+        raise host.HostError("backup_mail_program_missing") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise host.HostError("backup_mail_connection_timeout") from exc
+    except OSError as exc:
         raise host.HostError("backup_mail_delivery_failed") from exc
-    host.require(sent.returncode == 0, "backup_mail_delivery_failed")
+    if sent.returncode:
+        raise host.HostError(relay_error(sent.stderr))
 
 
 def private_directory(host, fd):
@@ -267,10 +301,19 @@ def deliver(host, state, cfg, event_id=None):
         host.require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 0
                      and stat.S_IMODE(info.st_mode) == 0o600, "invalid_backup_mail_file")
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        count = deliver_failures(host, cfg, address, event_id)
-        if event_id is None:
-            count += deliver_overdue(host, state, cfg, address)
-            print("本站备份提醒检查完成，已向邮件服务提交 %d 封。" % count)
+        try:
+            count = deliver_failures(host, cfg, address, event_id)
+            if event_id is None:
+                count += deliver_overdue(host, state, cfg, address)
+                print("本站备份提醒检查完成，已向邮件服务提交 %d 封。" % count)
+        except host.HostError as exc:
+            # Immediate delivery runs without a terminal. Retain only a symbolic
+            # local diagnosis; the relay response can contain email addresses.
+            code = str(exc)
+            if re.fullmatch(r"backup_mail_[a-z_]{1,40}", code):
+                host.atomic_file(state / "backup-mail-last-error.json", host.encoded({
+                    "event_id": event_id, "at": int(time.time()), "code": code}), 0o600)
+            raise
     return 0
 
 
