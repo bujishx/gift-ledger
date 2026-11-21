@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.backup_activity import record_change
 from app.db.models import Contact, EventRecord, EventType, GiftRecord, KinshipType
 from app.schemas.dictionaries import DictionaryCategory
 from app.schemas.ledger import (
@@ -433,9 +434,12 @@ def update_event(
             event.event_month = target_date.month
         if "remark" in fields:
             event.remark = remark
+        changed = session.is_modified(event)
         event.identity_hash = event_identity_hash(
             target_host_id, target_kinship_id, target_event_type_id, target_remark
         )
+        if changed:
+            record_change(session)
         session.flush()
         session.commit()
         return event
@@ -466,6 +470,7 @@ def delete_event(session: Session, user_id: int, event_id: int) -> None:
             raise EventHasGiftsError
         session.delete(event)
         session.flush()
+        record_change(session)
         session.commit()
     except IntegrityError as exc:
         session.rollback()
@@ -574,6 +579,8 @@ def update_gift(
             host_contact_id=event.contact_id,
             giver_contact_id=gift.contact_id,
         )
+        if session.is_modified(gift):
+            record_change(session)
         session.flush()
         session.commit()
         return GiftUpdateResult(event=event, gift=gift, direction=direction)
@@ -603,6 +610,7 @@ def delete_gift(session: Session, user_id: int, gift_id: int) -> None:
         gift = _locked_gift_by_id(session, user_id, gift_id)
         session.delete(gift)
         session.flush()
+        record_change(session)
         session.commit()
     except Exception:
         session.rollback()

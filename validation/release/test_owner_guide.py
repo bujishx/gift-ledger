@@ -134,6 +134,17 @@ class OwnerGuideTests(unittest.TestCase):
         self.assertIn(install + "\n★ 创建此触发任务后，群晖重启后才保持维护页面的启用状态，建议群晖设置此任务。\n群晖还需在", notes)
         self.assertIn("\n★ 创建此任务后，群晖才能自动更新网站证书，建议群晖设置此任务。\n群晖自动续签网站证书\n", notes)
 
+    def test_synology_backup_mail_uses_one_weekly_task_for_this_site(self):
+        with patch.object(owner_guide, "shipped_digest", return_value="ab" * 32):
+            notes = owner_guide.render(PROJECT, URL, IDENTITY, owner_login=True)
+        section = notes.split("★ 群晖整站备份邮件提醒", 1)[1].split("站点总览、Ubuntu", 1)[0]
+        self.assertIn("每周选定一天", section)
+        self.assertIn("365 天", section)
+        self.assertIn("configure-backup-mail --project " + PROJECT + " --use-dsm-recipient", section)
+        self.assertIn("test-backup-mail --project " + PROJECT, section)
+        self.assertEqual(section.count("deliver-backup-mail --project " + PROJECT), 1)
+        self.assertNotIn("15 分钟", section)
+
     def test_daily_certificate_task_only_calls_compose_on_explicit_due_result(self):
         program = self.root / "probe"
         program.write_text('import json, os, sys\nfrom pathlib import Path\n'

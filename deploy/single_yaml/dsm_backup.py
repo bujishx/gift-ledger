@@ -55,6 +55,11 @@ class HostSite(site.SiteBindings):
     def directories(self):
         return self.station / site.STATE_NAME, self.station / site.STORE_NAME
 
+    def notify_failure(self, event_id):
+        if os.path.isdir("/var/packages/ContainerManager"):
+            import backup_mail
+            backup_mail.notify_failure(self.project, event_id)
+
 
 class EventBinding(target.Binding):
     """Use the current single-YAML identities with the verified DSM vendor package."""
@@ -129,7 +134,7 @@ def run(project, expected_station=None, *, expected_instance=None, engine_sessio
     package = target.Package.discover(backup_events=True)
     docker = ops.Docker(package.target / "usr/bin/docker")
     host = HostSite(docker, project, expected_station)
-    with site.observe_backup_attempt(host, expected_instance):
+    with site.observe_backup_attempt(host, expected_instance, engine_session):
         return run_bound(host, project, package, docker, expected_instance, engine_session, recover, key_change)
 
 

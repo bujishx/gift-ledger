@@ -19,7 +19,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 
-DATABASE = "gift_ledger_registration"
+from app.db import backup_activity
+
+DATABASE = backup_activity.DATABASE
 metadata = MetaData(schema=DATABASE)
 
 policy = Table(
@@ -91,13 +93,24 @@ def provision(root_engine, legacy_open: bool) -> None:
     with root_engine.begin() as connection:
         if DATABASE in inspect(connection).get_schema_names():
             tables = set(inspect(connection).get_table_names(schema=DATABASE))
-            if tables - {table.name for table in metadata.tables.values()}:
+            known_tables = {table.name for schema in (metadata, backup_activity.metadata)
+                           for table in schema.tables.values()}
+            if tables - known_tables:
                 raise ValueError("unexpected_registration_tables")
         connection.exec_driver_sql(
             "CREATE DATABASE IF NOT EXISTS gift_ledger_registration "
             "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
         )
         metadata.create_all(connection)
+        backup_activity.metadata.create_all(connection)
+        connection.exec_driver_sql(
+            "GRANT SELECT, INSERT ON gift_ledger_registration.backup_ledger_changes "
+            "TO 'gift_ledger_app'@%s", ("%",),
+        )
+        connection.exec_driver_sql(
+            "GRANT SELECT ON gift_ledger_registration.backup_ledger_stream "
+            "TO 'gift_ledger_app'@%s", ("%",),
+        )
         connection.exec_driver_sql(
             "GRANT SELECT, UPDATE ON gift_ledger_registration.policy TO 'gift_ledger_app'@%s",
             ("%",),
@@ -117,3 +130,4 @@ def provision(root_engine, legacy_open: bool) -> None:
         )
         # MySQL DDL auto-commits; this last marker makes an interrupted setup retryable.
         seed_policy(connection, legacy_open)
+        backup_activity.seed_stream(connection)

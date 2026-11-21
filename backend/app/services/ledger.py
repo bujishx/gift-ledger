@@ -6,6 +6,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.backup_activity import record_change
 from app.db.models import Contact, EventRecord, EventType, GiftRecord, KinshipType, User
 from app.schemas.dictionaries import DictionaryCategory
 from app.schemas.ledger import LedgerDirection
@@ -416,6 +417,7 @@ def create_ledger_entry(
         )
         session.add(gift)
         session.flush()
+        record_change(session)
         session.commit()
         return LedgerEntryCreation(
             event=event,

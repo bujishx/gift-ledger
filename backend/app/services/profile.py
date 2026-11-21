@@ -9,6 +9,7 @@ from app.services.contacts import (
     raise_identity_conflict_after_integrity_error,
 )
 from app.services.dictionaries import get_system_dictionary_item
+from app.services.ledger_references import record_referenced_contact_change
 from app.services.system_dictionary_catalog import (
     SELF_RELATIONSHIP_FIXED_ID,
     SELF_RELATIONSHIP_SYSTEM_CODE,
@@ -204,6 +205,7 @@ def update_self_profile(
             contact.name = validated_name
         if "location" in fields:
             contact.location = normalized_location
+        record_referenced_contact_change(session, contact)
         contact.identity_hash = identity_hash
         session.flush()
         session.commit()

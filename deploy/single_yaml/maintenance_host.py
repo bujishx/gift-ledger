@@ -274,13 +274,13 @@ def request_id(fd):
     return raw[:-1].decode("ascii")
 
 
-def publish(directory, target, content):
+def publish(directory, target, content, mode=0o640):
     name = ".result-" + secrets.token_hex(16)
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NO_LINK, 0o640, dir_fd=directory)
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NO_LINK, mode, dir_fd=directory)
     try:
         with os.fdopen(fd, "wb") as out:
             os.fchown(out.fileno(), 0, 0)
-            os.fchmod(out.fileno(), 0o640)
+            os.fchmod(out.fileno(), mode)
             out.write(content)
             out.flush()
             os.fsync(out.fileno())
@@ -505,6 +505,34 @@ def machine_code(exc, fallback):
     return code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", code) else fallback
 
 
+def queue_web_failure(cfg, event_id, code):
+    """Cover an authenticated web backup which failed before the engine could log it."""
+    require(isinstance(event_id, str) and HEX_ID.fullmatch(event_id), "invalid_backup_event_id")
+    with directories(Path(cfg["station"])) as root, directories(Path(".giftledger-backup-state"), root) as engine:
+        require(identity(os.fstat(root)) == cfg["station_inode"], "station_identity_changed")
+        require(os.fstat(engine).st_uid == 0 and stat.S_IMODE(os.fstat(engine).st_mode) == 0o700, "untrusted_engine")
+        try:
+            os.mkdir("backup-mail-failures", 0o700, dir_fd=engine)
+            os.fsync(engine)
+        except FileExistsError:
+            pass
+        with directories(Path("backup-mail-failures"), engine) as queue:
+            meta = os.fstat(queue)
+            require(meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o700, "untrusted_mail_queue")
+            publish(queue, event_id + ".json", encoded({
+                "project": cfg["project"], "instance_id": cfg["instance"], "event_id": event_id,
+                "attempted_at": datetime.now(timezone.utc).isoformat(), "code": code,
+            }), mode=0o600)
+    if cfg.get("platform", "dsm") == "dsm":
+        try:
+            archive_module(cfg)
+            import backup_mail
+            require(str(backup_mail.__file__).startswith(cfg["archive"] + "/"), "unexpected_backup_mail_module")
+            backup_mail.notify_failure(cfg["project"], event_id)
+        except (HostError, ImportError, OSError):
+            pass  # The weekly job can still deliver the durable event.
+
+
 def consume(state, config, handles, operation, expected_station, key_image=None):
     path = state / "jobs" / operation
     claim = {"project": config["project"], "instance": config["instance"], "operation_id": operation,
@@ -527,6 +555,11 @@ def consume(state, config, handles, operation, expected_station, key_image=None)
         value = verified_result(config, handles, operation, bundle, previous, archive, claim["engine_session"])
     except Exception as exc:
         code = machine_code(exc, "backup_failed" if started else "host_preflight_failed")
+        if code != "another_run_is_active" and not getattr(exc, "backup_failure_queued", False):
+            try:
+                queue_web_failure(config, claim["engine_session"], code)
+            except (OSError, HostError):
+                print("无法保存本次备份邮件通知，请核对维护回执。", file=sys.stderr)
         preflight_capacity = (getattr(exc, "preflight_only", False) is True and code in {
             "backup_private_workspace_too_small", "backup_destination_space_low",
             "maintenance_memory_headroom_low", "maintenance_memory_unavailable"})
@@ -719,6 +752,56 @@ def owner_snapshot(cfg):
         return sample_owner_site(cfg, root)
 
 
+def owned_station_file(root, folder, name, limit):
+    with directories(Path(folder), root) as parent:
+        fd = os.open(name, os.O_RDONLY | NO_LINK | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                    and not info.st_mode & 0o022 and info.st_size <= limit, "snapshot_source_mismatch")
+            return stream.read(limit + 1)
+
+
+def first_unbacked(cfg):
+    """Read one indexed marker from the installed service; the browser is uninvolved."""
+    try:
+        with directories(Path(cfg["station"])) as root:
+            require(identity(os.fstat(root)) == cfg["station_inode"], "station_identity_changed")
+            installed = json.loads(owned_station_file(root, "data/root_config/site/control", "initialize-completed.json", 131072))
+            binding = {"project": cfg["project"], "instance_id": cfg["instance"], "server_uuid": installed["server_uuid"]}
+            require(installed.get("status") == "completed" and
+                    all(installed.get(key) == value for key, value in binding.items())
+                    and str(UUID(binding["server_uuid"])) == binding["server_uuid"], "foreign_backup_activity_site")
+            try:
+                latest = json.loads(owned_station_file(root, ".giftledger-backup-state", "last-verified-backup.json", 4096))
+            except FileNotFoundError:
+                latest = {}
+            cutoff = latest.get("ledger_watermark")
+            options = []
+            if cutoff is not None:
+                require(all(latest.get(key) == value for key, value in binding.items())
+                        and latest["last"]["state"] == "verified" and HEX_ID.fullmatch(latest["last"]["backup_id"])
+                        and HEX_ID.fullmatch(cutoff["stream_id"]) and type(cutoff["through_id"]) is int
+                        and 0 <= cutoff["through_id"] <= 2**63 - 1, "invalid_backup_activity_receipt")
+                options = ["--stream", cutoff["stream_id"], "--through", str(cutoff["through_id"])]
+        archive = archive_module(cfg)
+        binary = (ubuntu_docker() if cfg.get("platform") == "ubuntu"
+                  else "/var/packages/ContainerManager/target/usr/bin/docker")
+        docker = archive.ops.Docker(binary, "unix:///var/run/docker.sock")
+        site = archive.HostSite(docker, cfg["project"], cfg["station"])
+        api = archive.site.inspect_service(docker, cfg["project"], "api")
+        site.service_mounts(cfg["project"], "api", api["mounts"], None)
+        value = json.loads(docker.call("exec", api["id"], "/opt/venv/bin/python3.12", "/app/deploy/api_entrypoint.py",
+                                       "/opt/venv/bin/python3.12", "-m", "app.db.backup_activity_cli",
+                                       "--server-uuid", binding["server_uuid"], *options, timeout=30))
+        require(value is None or (isinstance(value, dict) and set(value) == {"stream_id", "id", "changed_at"}
+                and HEX_ID.fullmatch(value["stream_id"]) and type(value["id"]) is int and value["id"] > 0
+                and type(value["changed_at"]) is int and value["changed_at"] > 0), "invalid_backup_activity_result")
+        return value
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
+        raise HostError("backup_activity_unavailable") from None
+
+
 def key_observation(cfg, root, owned_file, time_field):
     """The enrollment receipt is a past operation. The engine binding is the active key."""
     state = ".giftledger-backup-state"
@@ -892,14 +975,7 @@ def sample_owner_site(cfg, root):
     sampled = datetime.now(timezone.utc).isoformat(timespec="seconds")
     data = {"format": "giftledger-owner-overview-v1", "project": cfg["project"],
             "instance": cfg["instance"], "sampled_at": sampled}
-    def owned_file(folder, name, limit):
-        with directories(Path(folder), root) as parent:
-            fd = os.open(name, os.O_RDONLY | NO_LINK | os.O_NONBLOCK, dir_fd=parent)
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(fd)
-                require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
-                        and not info.st_mode & 0o022 and info.st_size <= limit, "snapshot_source_mismatch")
-                return stream.read(limit + 1)
+    owned_file = partial(owned_station_file, root)
 
     def time_field(value):
         if isinstance(value, str) and len(value) <= 40:
@@ -1025,6 +1101,15 @@ def serve(state, wait, once, expected_station=None, key_enrollment=False, key_im
             latest = json.loads((state / "result.json").read_text(encoding="utf-8"))
             if latest["state"] == "running":
                 latest = result(cfg, latest["operation_id"], "needs_review", "host_worker_interrupted")
+                try:
+                    operation = latest["operation_id"]
+                    require(isinstance(operation, str) and HEX_ID.fullmatch(operation), "invalid_backup_request")
+                    claim = json.loads((state / "jobs" / operation).read_text())
+                    require((claim["project"], claim["instance"], claim["operation_id"]) ==
+                            (cfg["project"], cfg["instance"], operation), "foreign_backup_claim")
+                    queue_web_failure(cfg, claim["engine_session"], latest["code"])
+                except (HostError, KeyError, OSError, ValueError):
+                    print("中断的备份请求缺少可信邮件回执，请核对维护页。", file=sys.stderr)
             save(state, handles, latest)
             if latest["state"] == "needs_review":
                 return review_exit

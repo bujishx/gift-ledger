@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 
+from app.db.backup_activity import record_change
 from app.db.models import (
     Contact,
     EventRecord,
@@ -14,6 +15,7 @@ from app.db.models import (
     RelationshipType,
 )
 from app.schemas.dictionaries import DictionaryCategory, DictionaryItemResponse
+from app.services.ledger_references import contact_has_references
 from app.services.user_ledger_lock import lock_user_ledger_write
 
 
@@ -246,7 +248,16 @@ def rename_dictionary_item(
             exclude_item_id=item_id,
         ):
             raise DictionaryNameConflictError
-        item.type_name = normalized_name
+        if item.type_name != normalized_name:
+            definition = _definition(category)
+            referenced = select(definition.reference_column).where(
+                definition.reference_user_id == user_id, definition.reference_column == item_id
+            )
+            if category == DictionaryCategory.RELATIONSHIP:
+                referenced = referenced.where(contact_has_references())
+            if session.scalar(select(referenced.exists())):
+                record_change(session)
+            item.type_name = normalized_name
         session.flush()
         session.commit()
         return item

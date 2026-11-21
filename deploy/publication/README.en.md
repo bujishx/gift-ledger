@@ -63,6 +63,8 @@ If the site stays offline, use the command under “网页暂时打不开时查�
 
 The Synology manual backup supports Container Manager 24.0.2-1543 and 24.0.2-1606. It checks the package files at startup. If this check returns `CM_vendor_file_set_unreviewed`, the task exits before stopping the site. Report the Container Manager version shown in Package Center and the run result from Task Scheduler.
 
+**Synology backup email.** Follow the site's maintenance guide to select a recipient and set up one weekly task. Each failed full-site backup triggers an email, even if a retry succeeds. The weekly check also sends a reminder once the oldest ledger change awaiting a verified backup is at least 365 days old. Later entries keep the original deadline.
+
 ## Certificate expiry and renewal
 
 New and renewed website HTTPS certificates are valid for **365 days**. Existing certificates keep their original expiry until renewal. Run “查看证书有效期” in the prefixed site maintenance notes to see the expiry dates of the website certificate and the site's root certificate.

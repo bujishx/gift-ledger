@@ -14,6 +14,7 @@ from app.services.contact_identity import (
     normalize_identity_component,
 )
 from app.services.dictionaries import get_visible_dictionary_item
+from app.services.ledger_references import contact_has_references, record_referenced_contact_change
 from app.services.system_dictionary_catalog import SELF_RELATIONSHIP_SYSTEM_CODE
 from app.services.user_ledger_lock import lock_user_ledger_write
 
@@ -225,17 +226,6 @@ def _contact_filters(
     return filters
 
 
-def _contact_has_references():
-    return or_(
-        select(EventRecord.id)
-        .where(EventRecord.user_id == Contact.user_id, EventRecord.contact_id == Contact.id)
-        .exists(),
-        select(GiftRecord.id)
-        .where(GiftRecord.user_id == Contact.user_id, GiftRecord.contact_id == Contact.id)
-        .exists(),
-    )
-
-
 def list_contacts(
     session: Session,
     user_id: int,
@@ -274,7 +264,7 @@ def list_contacts(
             Contact,
             RelationshipType.type_name,
             RelationshipType.system_code,
-            _contact_has_references(),
+            contact_has_references(),
         )
         .join(RelationshipType, relationship_join)
         .where(*filters)
@@ -317,7 +307,7 @@ def list_contact_name_matches(
             Contact,
             RelationshipType.type_name,
             RelationshipType.system_code,
-            _contact_has_references(),
+            contact_has_references(),
         )
         .join(
             RelationshipType,
@@ -355,7 +345,7 @@ def get_contact(
             Contact,
             RelationshipType.type_name,
             RelationshipType.system_code,
-            _contact_has_references(),
+            contact_has_references(),
         )
         .join(
             RelationshipType,
@@ -534,6 +524,7 @@ def update_contact(
             contact.phone = normalized_phone
         if "remark" in fields:
             contact.remark = remark
+        record_referenced_contact_change(session, contact)
         contact.identity_hash = identity_hash
         session.flush()
         session.commit()

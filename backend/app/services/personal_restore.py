@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password, verify_password
+from app.db.backup_activity import record_change
 from app.db.models import (
     Contact,
     EventRecord,
@@ -523,7 +524,8 @@ def replace_personal_ledger(
         if credential.user_id != user_id or credential.previous_hash != user.password_hash:
             raise PersonalRestoreError(ERROR_ACCOUNT_UNAVAILABLE, "账号登录状态已变化，请重新登录")
 
-        if _ledger_snapshot(session, user_id)[0] != expected_revision:
+        live_revision, previous_counts = _ledger_snapshot(session, user_id)
+        if live_revision != expected_revision:
             raise PersonalRestoreError(
                 ERROR_RESTORE_STATE_CHANGED, "预览后当前账本已变化，请重新预览并核对替换范围"
             )
@@ -586,6 +588,8 @@ def replace_personal_ledger(
             )
         )
         # 11. 回执、密码轮换与账本替换同一事务提交。
+        if previous_counts.events or previous_counts.gifts or counts.events or counts.gifts:
+            record_change(session)
         session.commit()
     except PersonalRestoreError:
         session.rollback()

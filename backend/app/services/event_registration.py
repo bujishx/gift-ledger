@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.backup_activity import record_change
 from app.db.models import Contact, EventRecord, EventType, GiftRecord, KinshipType
 from app.schemas.dictionaries import DictionaryCategory
 from app.schemas.ledger import (
@@ -91,6 +92,7 @@ def create_event(
         )
         if reused:
             raise EventAlreadyExistsError(event.id)
+        record_change(session)
         session.commit()
         return event
     except Exception:
@@ -162,6 +164,7 @@ def create_event_gifts(
         ]
         session.add_all(records)
         session.flush()
+        record_change(session)
         session.commit()
         return records
     except IntegrityError as exc:

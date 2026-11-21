@@ -1529,6 +1529,14 @@ def run(
                     result["verify"],
                     protected=record["mode"] == "manual",
                 )
+                watermark = result.get("ledger_watermark")
+                if watermark is not None:
+                    require(site_bindings is not None and isinstance(watermark, dict)
+                            and set(watermark) == {"stream_id", "through_id"}
+                            and isinstance(watermark["stream_id"], str) and ID.fullmatch(watermark["stream_id"])
+                            and type(watermark["through_id"]) is int and 0 <= watermark["through_id"] <= 2**63 - 1,
+                            "invalid_ledger_watermark")
+                    record["ledger_watermark"] = watermark
                 record["bundle_id"] = manifest["backup_operation_id"]
                 save_json(
                     state / "bundle-manifests" / (record["bundle_id"] + ".json"),
@@ -1599,7 +1607,16 @@ def run(
                 save_json(state / "last-verified-backup.json", {
                     **{k: profile[k] for k in ("project", "instance_id", "server_uuid")},
                     "last": {"state": "verified", "at": manifest["completed_at"], "backup_id": record["bundle_id"]},
+                    **({"ledger_watermark": record["ledger_watermark"]} if "ledger_watermark" in record else {}),
                 })
+                if result.get("ledger_watermark") is not None:
+                    # A failure to compact markers cannot invalidate an already
+                    # verified backup. The next weekly read also uses this receipt.
+                    try:
+                        worker.send("acknowledge-ledger")
+                        worker.receive("ledger-acknowledged", timeout=60)
+                    except (BackupOpsError, OSError):
+                        pass
             # Persist a new site's very first success independently of web/DSM schedule/host sampling.
             # If this is an upgrade, the dispatcher imports the original first result from older journals.
             first_path = state / "first-verified-backup.json"

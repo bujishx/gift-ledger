@@ -106,6 +106,20 @@ class BackupAlerts(unittest.TestCase):
             self.assertEqual(list((state / "runs").iterdir()), [])
             failed = json.loads(filename.read_text())
             self.assertEqual(failed, dict(identity, attempted_at=self.now.isoformat()))
+            queue = state / "backup-mail-failures"
+            events = list(queue.glob("*.json"))
+            self.assertEqual(len(events), 1)
+            self.assertEqual(json.loads(events[0].read_bytes())["code"], "insufficient_disk_space")
+            # A DSM outer wrapper and its inner runner report one occurrence.
+            # A later retry gets another id, even if it fails within the same second.
+            with self.assertRaisesRegex(ops.BackupOpsError, "second_failure"):
+                with backup_site.observe_backup_attempt(site), backup_site.observe_backup_attempt(site):
+                    raise ops.BackupOpsError("second_failure")
+            with backup_site.observe_backup_attempt(site):
+                pass
+            events = [json.loads(p.read_bytes()) for p in queue.glob("*.json")]
+            self.assertEqual({e["code"] for e in events}, {"insufficient_disk_space", "second_failure"})
+            self.assertEqual(len({e["event_id"] for e in events}), 2)
             before = self.now - datetime.timedelta(days=1)
             after = self.now + datetime.timedelta(microseconds=1)
             clock = after + datetime.timedelta(seconds=1)
@@ -114,3 +128,76 @@ class BackupAlerts(unittest.TestCase):
                     {"failed_attempt_at": failed["attempted_at"]},
                     {"state": "verified", "at": success.isoformat()}, {}, 7, clock)
                 self.assertEqual(health["issues"], expected)
+
+    def test_pre_enrollment_failure_is_bound_to_the_prepared_instance(self):
+        from types import SimpleNamespace
+
+        deploy = Path(__file__).resolve().parents[2] / "deploy"
+        with patch.object(sys, "path", [str(deploy / "single_yaml"), str(deploy / "release/backup_ops"), *sys.path]):
+            import backup_site
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp).resolve()
+            instance = "218065ad-6015-4534-83c1-7feaa9f93127"
+            backup_site.ops.save_json(state / "prepared-backup-site.json", {"project": "demo", "instance_id": instance})
+            error = backup_site.ops.BackupOpsError("backup_key_registration_required")
+            site = SimpleNamespace(project="demo", registration=MagicMock(side_effect=error),
+                                   directories=lambda: (state, None))
+            for expected in ("another_instance", instance):
+                with self.assertRaises(backup_site.ops.BackupOpsError), backup_site.observe_backup_attempt(site, expected):
+                    raise error
+            events = list((state / "backup-mail-failures").glob("*.json"))
+            self.assertEqual(len(events), 1)
+            recorded = json.loads(events[0].read_text())
+            self.assertEqual(recorded["instance_id"], instance)
+            self.assertEqual(recorded["code"], "backup_key_registration_required")
+
+    def test_worker_only_acknowledges_after_host_confirms_durable_success(self):
+        core = Path(__file__).resolve().parents[2] / "deploy/release/backup_ops"
+        with patch.object(sys, "path", [str(core), *sys.path]):
+            import backup_worker
+        for final, acknowledged in (("acknowledge-ledger", True), ("unexpected", False)):
+            with self.subTest(final=final):
+                session = MagicMock()
+                session.prepare.return_value = {"event": "ready"}
+                session.run.return_value = {"event": "verified"}
+                session.finish.return_value = {"event": "finished", "private_cleanup_pending": False}
+                session.ledger_watermark = {"stream_id": "e" * 32, "through_id": 5}
+                session.args.session = "c" * 32
+                reader = MagicMock()
+                reader.read.side_effect = ["run", "finish", final]
+                events = []
+                with patch.object(backup_worker, "make_resource_meter", return_value=None):
+                    self.assertEqual(backup_worker.serve(session, reader, events.append), 0)
+                self.assertEqual(session.acknowledge_ledger.called, acknowledged)
+                self.assertEqual(events[-1]["event"], "ledger-acknowledged" if acknowledged else "ledger-cleanup-deferred")
+
+    def test_recovery_reuses_watermark_from_snapshot_even_after_later_writes(self):
+        from types import SimpleNamespace
+
+        core = Path(__file__).resolve().parents[2] / "deploy/release/backup_ops"
+        with patch.object(sys, "path", [str(core), *sys.path]):
+            import backup_worker
+        with tempfile.TemporaryDirectory() as tmp:
+            exchange = Path(tmp).resolve()
+            engine = MagicMock()
+            module = SimpleNamespace(CONTROL=exchange, EXCHANGE=exchange, engine_for=lambda _: engine,
+                                     database_guard=MagicMock(), json_file=lambda p, private: json.loads(p.read_text()),
+                                     exclusive_json=lambda p, v: p.write_text(json.dumps(v)))
+            args = SimpleNamespace(project="qa", instance_id="i", server_uuid="u", backup_id="b", session="s")
+            original = {"stream_id": "e" * 32, "through_id": 6}
+            activity = MagicMock()
+            activity.snapshot.return_value = original
+            with patch.dict(sys.modules, {"app": MagicMock(), "app.db": SimpleNamespace(backup_activity=activity)}):
+                session = backup_worker.Session(module, args)
+                session.capture_ledger_watermark(exchange / "backup")
+                self.assertEqual(session.ledger_watermark, original)
+                (exchange / "backup").mkdir()
+                activity.snapshot.return_value = dict(original, through_id=8)
+                resumed = backup_worker.Session(module, args)
+                resumed.capture_ledger_watermark(exchange / "backup")
+                self.assertEqual(resumed.ledger_watermark, original)
+                activity.snapshot.assert_called_once()
+                (exchange / "ledger-snapshot.json").unlink()
+                older_release = backup_worker.Session(module, args)
+                older_release.capture_ledger_watermark(exchange / "backup")
+                self.assertIsNone(older_release.ledger_watermark)

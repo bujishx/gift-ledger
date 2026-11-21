@@ -681,6 +681,22 @@ def run(args):
         if args.action == "configure-backup-alerts":
             configure_backup_alerts(root)
             return 0
+        if args.action in ("configure-backup-mail", "test-backup-mail", "deliver-backup-mail"):
+            need(record["platform"] == "dsm", "dsm_backup_mail_required")
+            state = root / "state"
+            cfg = host.read_config(state)
+            need(cfg.get("platform", "dsm") == "dsm" and cfg["project"] == record["project"]
+                 and cfg["instance"] == record["instance"], "existing_worker_binding_differs")
+            host.archive_module(cfg)
+            import backup_mail
+            need(str(backup_mail.__file__).startswith(cfg["archive"] + "/"), "unexpected_backup_mail_module")
+            if args.action == "deliver-backup-mail":
+                return backup_mail.deliver(host, state, cfg, args.event)
+            if args.action == "configure-backup-mail":
+                backup_mail.configure(host, state, cfg, args.use_dsm_recipient)
+            else:
+                backup_mail.test_delivery(host, state, cfg)
+            return 0
         if args.action == "login-code":
             return subprocess.call([PYTHON, "-I", str(root / "owner_login_code.py"), "issue", "--project", args.project,
                     "--instance", record["instance"], "--station", record["station"], "--origin", record["origin"]], env=ENV)
@@ -717,11 +733,17 @@ def run(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="安装本站宿主维护服务、查询离线回单或收尾原任务")
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("install", "status", "check-backup", "configure-backup-alerts", "login-code", "start", "review-backup", "review-enrollment", "review-restore", *KEY_ACTIONS):
+    for action in ("install", "status", "check-backup", "configure-backup-alerts", "configure-backup-mail",
+                   "test-backup-mail", "deliver-backup-mail", "login-code", "start",
+                   "review-backup", "review-enrollment", "review-restore", *KEY_ACTIONS):
         sub=commands.add_parser(action)
         sub.add_argument("--project", required=True)
         if action=="check-backup":
             sub.add_argument("--scheduled", action="store_true")
+        if action=="deliver-backup-mail":
+            sub.add_argument("--event", help=argparse.SUPPRESS)
+        if action=="configure-backup-mail":
+            sub.add_argument("--use-dsm-recipient", action="store_true", help="采用 DSM 通知中唯一的收件邮箱")
         if action=="install":
             for flag in ("station", "instance", "origin"):
                 sub.add_argument("--"+flag, required=True)
@@ -736,6 +758,12 @@ def main(argv=None):
             "operator_cancelled": "已退出本站管理员操作。",
             "invalid_heartbeat_url": "请输入有效的 HTTPS 监测地址（443 端口，使用路径中的令牌）。",
             "invalid_backup_alert_days": "提醒天数须为 1–365 的整数。",
+            "invalid_backup_mail_recipient": "请输入一个完整的收件邮箱地址。",
+            "backup_mail_not_configured": "请先运行 configure-backup-mail 设置本站收件人。",
+            "backup_mail_delivery_failed": "邮件服务未确认接收。请核对 DSM 通知中的 SMTP 发件人及网络，待发提醒会保留重试。",
+            "dsm_backup_mail_required": "此命令适用于群晖 DSM。",
+            "dsm_recipient_not_unique": "DSM 通知中没有唯一可用的收件人。可在本机交互终端仅为本站指定一个邮箱。",
+            "dsm_recipient_unavailable": "无法从 DSM 读取收件人。可在本机交互终端仅为本站指定一个邮箱。",
             "interactive_server_administrator_required": "请在本站服务器交互式管理员终端运行这条命令。",
             "a_matching_backup_is_required": "请先做一份本站常规备份，再从维护页开始补领。",
             "matching_published_site_backup_required": "本站找不到该编号的已核验备份。可先运行常规备份，再用新编号补领。",

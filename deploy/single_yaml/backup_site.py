@@ -2,6 +2,7 @@
 
 import csv
 from contextlib import contextmanager
+from contextvars import ContextVar
 import io
 import json
 import os
@@ -10,7 +11,7 @@ import socket
 import stat
 import sys
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import backup_ops as ops
 import single_yaml_site
@@ -22,6 +23,9 @@ STORE = Path("/work/backups")
 RESTORE_INPUT = Path("/work/restore-input")
 STATE_NAME = ".giftledger-backup-state"
 STORE_NAME = "backups"
+_ATTEMPT = ContextVar("site_backup_attempt", default=None)
+
+
 def release_images(path, *, raw=None):
     # Different engines report the config, manifest or index of the same image.
     values = json.loads(path.read_bytes() if raw is None else raw)
@@ -62,6 +66,15 @@ def site_directories():
                     and stat.S_IMODE(info.st_mode) == mode and not any(
                         "acl" in key.lower() for key in os.listxattr(path, follow_symlinks=False)),
                     "backup_directory_permission_mismatch")
+    # The project and installed instance are known even before enrollment.
+    # A failed first backup should reach the correct owner's mailbox.
+    identity = single_yaml_site.read_identity(os.environ["GIFTLEDGER_PROJECT"])
+    binding = {key: identity[key] for key in ("project", "instance_id")}
+    receipt = station / STATE_NAME / "prepared-backup-site.json"
+    if receipt.exists():
+        ops.require(ops.read_json(receipt) == binding, "prepared_site_identity_changed")
+    else:
+        ops.save_json(receipt, binding, new=True)
 
 
 def check_certificate_idle(state_dir=None):
@@ -354,8 +367,7 @@ def backup():
     docker = ops.Docker("/usr/bin/docker", "unix:///var/run/docker.sock")
     site = SiteBindings(docker, project)
     with observe_backup_attempt(site):
-        profile = site.profile()
-    report_backup(run_backup(site, profile, docker, Worker))
+        report_backup(run_backup(site, site.profile(), docker, Worker))
 
 
 def candidate_profile(site, profile, operation):
@@ -371,8 +383,14 @@ def candidate_profile(site, profile, operation):
 
 
 @contextmanager
-def observe_backup_attempt(site, expected_instance=None):
-    """Record only a real backup attempt with a verified, private site binding."""
+def observe_backup_attempt(site, expected_instance=None, event_id=None):
+    """The outermost coordinator records one event for this invocation."""
+    if _ATTEMPT.get() is not None:
+        yield
+        return
+    event_id = event_id or uuid4().hex
+    ops.require(ops.ID.fullmatch(event_id), "invalid_backup_event_id")
+    token = _ATTEMPT.set(event_id)
     started = ops.utcnow().isoformat()
     try:
         yield
@@ -380,18 +398,50 @@ def observe_backup_attempt(site, expected_instance=None):
         # Another owner of the coordinator is responsible for its own outcome.
         if getattr(exc, "code", None) != "another_run_is_active":
             try:
-                identity = site.registration()
                 state, _ = site.directories()
+                try:
+                    identity = site.registration()
+                except ops.BackupOpsError as missing:
+                    if missing.code != "backup_key_registration_required":
+                        raise
+                    prepared = ops.no_links(state / "prepared-backup-site.json")
+                    for item, mode in ((state, 0o700), (prepared, 0o600)):
+                        info = item.lstat()
+                        ops.require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == mode,
+                                    "prepared_site_permissions_invalid")
+                    identity = ops.read_json(prepared)
+                    ops.require(identity["project"] == site.project and
+                                str(UUID(identity["instance_id"])) == identity["instance_id"],
+                                "prepared_site_identity_changed")
                 if expected_instance is None or identity["instance_id"] == expected_instance:
-                    # Re-check after acquiring the nonblocking lock. A refusal while the
-                    # real operation is still running should never trigger an alert.
-                    with ops.host_lock(state):
-                        if site.registration() == identity:
-                            write_failed_attempt(state, identity, started)
+                    code = getattr(exc, "code", "")
+                    if not isinstance(code, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", code):
+                        code = "backup_failed"
+                    # Independent filenames let a new backup begin immediately.
+                    # The coordinator lock is reserved for the actual backup.
+                    enqueue_failure(state, identity, event_id, started, code)
+                    exc.backup_failure_queued = True
+                    if hasattr(site, "notify_failure"):
+                        site.notify_failure(event_id)
+                    if "server_uuid" in identity:
+                        with ops.host_lock(state):
+                            if site.registration() == identity:
+                                write_failed_attempt(state, identity, started)
             except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-                # Failed proof, unavailable storage or concurrent work. Preserve the original error.
-                pass
+                print("备份失败通知记录未能完整保存，请核对本站回执。", file=sys.stderr)
         raise
+    finally:
+        _ATTEMPT.reset(token)
+
+
+def enqueue_failure(state, identity, event_id, started, code):
+    ops.require(ops.ID.fullmatch(event_id), "invalid_backup_event_id")
+    queue = ops.mkdir(state / "backup-mail-failures")
+    info = queue.lstat()
+    ops.require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700, "untrusted_backup_mail_queue")
+    path = queue / (event_id + ".json")
+    ops.save_json(path, {"event_id": event_id, "project": identity["project"],
+                         "instance_id": identity["instance_id"], "attempted_at": started, "code": code})
 
 
 def write_failed_attempt(state, identity, started):
@@ -406,7 +456,7 @@ def write_failed_attempt(state, identity, started):
 
 
 def run_backup(site, profile, docker, worker_factory, *, engine_session=None, recover=False):
-    with observe_backup_attempt(site, profile["instance_id"]):
+    with observe_backup_attempt(site, profile["instance_id"], engine_session):
         return _run_backup(site, profile, docker, worker_factory, engine_session, recover)
 
 

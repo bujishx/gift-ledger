@@ -30,6 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.backup_activity import record_change
 from app.db.models import (
     Contact,
     EventRecord,
@@ -340,6 +341,7 @@ def commit_old_ledger_import(
                 )
             )
             session.flush()
+        record_change(session)
         session.commit()
         return result
     except LegacyImportCommitError:

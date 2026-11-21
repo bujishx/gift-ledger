@@ -73,7 +73,7 @@ def parse_command(raw):
         isinstance(value, dict)
         and set(value) == {"command"}
         and isinstance(value["command"], str)
-        and value["command"] in {"run", "finish"},
+        and value["command"] in {"run", "finish", "acknowledge-ledger"},
         "command_invalid",
     )
     return value["command"]
@@ -163,6 +163,7 @@ class Session:
         self.started = None
         self.completed = None
         self.verified_result = None
+        self.ledger_watermark = None
         self.context = None
         self.preview_tool = None
         self.preview_summary = {}
@@ -867,6 +868,8 @@ class Session:
 
     def _run_backup_sequence(self, backup_path, verify_path):
         status = self.m.inspect_site(self.args.project)
+        if os.environ.get("GIFTLEDGER_INSTALL_KIND") == "single-yaml":
+            self.capture_ledger_watermark(backup_path)
         if backup_path.exists():
             require(self.args.recover, "backup_operation_already_exists")
             backup = self.m.completed_operation(
@@ -915,7 +918,48 @@ class Session:
             "status": status,
             "quarantine_counts": self.quarantine_counts,
         }
+        if self.ledger_watermark is not None:
+            self.verified_result["ledger_watermark"] = self.ledger_watermark
         return self.verified_result
+
+    def capture_ledger_watermark(self, backup_path):
+        """Writers are stopped and drained. A recovered dump keeps its original cutoff."""
+        from app.db import backup_activity
+
+        path = self.m.EXCHANGE / "ledger-snapshot.json"
+        binding = {"project": self.args.project, "instance_id": self.args.instance_id,
+                   "server_uuid": self.args.server_uuid, "backup_id": self.args.backup_id}
+        if path.exists():
+            saved = self.m.json_file(path, private=True)
+            require(all(saved.get(key) == value for key, value in binding.items()), "foreign_ledger_snapshot")
+            self.ledger_watermark = saved["watermark"]
+            backup_activity.check_watermark(self.ledger_watermark)
+        elif not backup_path.exists():
+            engine = self.m.engine_for(self.context)
+            try:
+                with engine.connect() as connection:
+                    self.m.database_guard(connection, self.context)
+                    self.ledger_watermark = backup_activity.snapshot(connection)
+            finally:
+                engine.dispose()
+            self.m.exclusive_json(path, dict(binding, watermark=self.ledger_watermark))
+            fd = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+    def acknowledge_ledger(self):
+        """The host has durably recorded the verified, published and restored backup."""
+        from app.db import backup_activity
+
+        engine = self.m.engine_for(self.context)
+        try:
+            with engine.begin() as connection:
+                self.m.database_guard(connection, self.context)
+                backup_activity.acknowledge(connection, self.ledger_watermark)
+        finally:
+            engine.dispose()
 
     def finish(self):
         require(
@@ -1081,7 +1125,17 @@ def serve(session, reader, emit):
         require(reader.read() == "run", "run_command_required")
         emit(with_resources(session.run()))
         require(reader.read() == "finish", "finish_command_required")
-        emit(with_resources(session.finish()))
+        finished = session.finish()
+        emit(with_resources(finished))
+        if getattr(session, "ledger_watermark", None) is not None and not finished["private_cleanup_pending"]:
+            # The durable host receipt already covers this range; if disconnected,
+            # weekly checks filter by that receipt and a later backup compacts it.
+            try:
+                require(reader.read() == "acknowledge-ledger", "ledger_acknowledgment_required")
+                session.acknowledge_ledger()
+                emit({"event": "ledger-acknowledged", "session_id": session.args.session})
+            except Exception:
+                emit({"event": "ledger-cleanup-deferred", "session_id": session.args.session})
         return 0
     except BaseException as error:  # noqa: BLE001 -- all exits preserve journals and disclose fixed codes only
         code = getattr(error, "code", "backup_worker_failed_preserve_evidence")
