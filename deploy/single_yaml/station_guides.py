@@ -124,11 +124,11 @@ YAML　{config or '见第 1 步的“YAML”。'}
 {dsm_worker}
 
 Ubuntu
-• 检查自己为本站建立的 cron 或额外定时任务，按脚本中的项目和目录辨认、停用后删除。在启用过新版网页维护的站，用下列命令查看本站生成的三个 systemd 定义。核对其中的项目、路径及实例绑定。未安装网页维护的站可以直接进入第 3 步。
+• 检查自己为本站建立的 cron 或额外定时任务，按脚本中的项目和目录辨认、停用后删除。启用新版网页维护后，本站会生成五个 systemd 单元，包括一个维护服务、证书续签和备份提醒各自的服务与定时器。用下列命令核对各单元的项目、路径及实例绑定。未安装网页维护的站可以直接进入第 3 步。
 
 systemctl cat {service} {cert}.timer {cert}.service {alerts}.timer {alerts}.service
 
-• 确认续签服务没有在执行、维护页没有进行中的或待收尾操作后，停止并禁用本站的定时器和维护服务，移除已核实的三个专属单元定义。以下命令以 root 执行。系统管理员自行添加的覆盖文件请用 systemctl cat 显示的路径逐一审阅。
+• 确认证书续签和备份提醒检查均已结束，维护页没有进行中的或待收尾操作后，停止并禁用本站的定时器和维护服务。只移除上一步已核实属于本站的单元文件。以下命令以 root 执行。系统管理员自行添加的覆盖文件请用 systemctl cat 显示的路径逐一审阅。
 
 systemctl disable --now {cert}.timer {alerts}.timer {service}
 systemctl stop {cert}.service {alerts}.service
