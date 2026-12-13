@@ -127,6 +127,22 @@ class OwnerGuideTests(unittest.TestCase):
         self.assertFalse(Path(executed).exists())
         self.assertIn("label=com.docker.compose.project=" + PROJECT, (self.root / "filter").read_text())
 
+    def test_dsm_overview_and_upgrade_precede_the_installer(self):
+        for tls in (IDENTITY["tls"], {}):
+            with self.subTest(tls=tls), patch.object(owner_guide, "shipped_digest", return_value="ab" * 32):
+                notes = owner_guide.render(PROJECT, URL, dict(IDENTITY, tls=tls), owner_login=True)
+                overview, rest = notes.split("★ 已有网站升级提醒\n")
+                self.assertIn("★ 群晖站主必读\n", overview)
+                self.assertIn("每次开机执行", overview)
+                self.assertEqual("网站证书自动续签，每天检查" in overview, bool(tls))
+                self.assertIn("整站备份邮件提醒，每周执行一次", overview)
+                self.assertIn("邮件提醒不会自动备份", overview)
+                reminder, setup = rest.split("★ 安装或升级本站网页维护服务（首次安装及版本升级后执行）\n")
+                self.assertIn("已有任务无需重复创建", reminder)
+                self.assertIn("勿把安装命令填入开机任务", reminder)
+                self.assertIn('maintenance-install.pyz" install', setup)
+                self.assertEqual(setup.count(" start --project " + PROJECT), 1)
+
     def test_dsm_task_reminders_are_separate_lines_before_their_instructions(self):
         with patch.object(owner_guide, "shipped_digest", return_value="ab" * 32):
             notes = owner_guide.render(PROJECT, URL, IDENTITY, owner_login=True)

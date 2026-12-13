@@ -111,6 +111,42 @@ class Tests(unittest.TestCase):
             [*compose, "ps", "--all", "--quiet", "db", "api", "web"],
         )
 
+    def test_web_boot_probe_only_stops_services_in_a_disposable_smoke_project(self):
+        for project, flag in (("production", "production"), ("giftledger-ci-0123456789", "other")):
+            with self.subTest(project=project), mock.patch.object(smoke.subprocess, "check_output") as docker:
+                with self.assertRaisesRegex(RuntimeError, "disposable"):
+                    smoke.verify_web_first_boot(
+                        ["docker", "compose", "-p", flag], {"COMPOSE_PROJECT_NAME": project},
+                        "https://localhost", self.work / "ca",
+                    )
+                docker.assert_not_called()
+
+    def test_web_boot_probe_detects_a_restart_even_after_recovery(self):
+        project = "giftledger-ci-0123456789"
+        compose = ["docker", "compose", "-p", project]
+        env = {"COMPOSE_PROJECT_NAME": project}
+        web, api = "a" * 64, "b" * 64
+        first = "running 0 first"
+        for after in (first, "running 1 later", "running 0 later"):
+            with (
+                self.subTest(after=after),
+                mock.patch.object(
+                    smoke.subprocess, "check_output",
+                    side_effect=[web, api, "", web, first, first, api, after],
+                ) as docker,
+                mock.patch.object(smoke, "runtime_health", return_value={"web": "running/starting"}),
+                mock.patch.object(smoke, "wait_ready") as ready,
+                mock.patch.object(smoke.time, "sleep"),
+            ):
+                if after == first:
+                    smoke.verify_web_first_boot(compose, env, "https://localhost", self.work / "ca")
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "restarted"):
+                        smoke.verify_web_first_boot(compose, env, "https://localhost", self.work / "ca")
+                ready.assert_called_once()
+                starts = [c.args[0][-1] for c in docker.call_args_list if c.args[0][1] == "start"]
+                self.assertEqual(starts, [web, api])
+
     def test_smoke_compares_both_backup_image_binaries_with_the_native_release(self):
         import native_age
 
@@ -385,7 +421,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(api.uploads[: len(uploaded)], uploaded)
 
     def test_release_publishes_notes_below_install_links(self):
-        version = "v1.8.2.6"
+        version = "v1.8.2.8"
         path = self.work / "release"
         images.release_files(path, self.refs, "example/giftledger", version)
         api = FakeGitHub()

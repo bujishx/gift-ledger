@@ -80,7 +80,7 @@ def host_helper_command(project, url, instance, filename, action, *, interactive
         + 'tmp=$(mktemp -d /tmp/giftledger-owner.XXXXXXXX)\n'
         + f"trap 'rm -f \"$tmp/{filename}\"; rmdir \"$tmp\"' EXIT\n"
         + f'"$d" --host unix:///var/run/docker.sock cp "$id:/opt/gift-ledger-install/{filename}" "$tmp/{filename}"\n'
-        + f'printf "%s  %s\\n" {shipped_digest(filename)} "$tmp/{filename}" | sha256sum -c -\n'
+        + f'printf "%s  %s\n" {shipped_digest(filename)} "$tmp/{filename}" | sha256sum -c -\n'
         + f'/usr/bin/python3 -I "$tmp/{filename}" {action} --project "$p" --station "$station" '
         + f'--instance {quote(instance)} --origin {quote(url)}\n)'
     )
@@ -127,11 +127,23 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
                       f"如何彻底删除本站    data/{GUIDES}/{deletion_guide}")
     if owner_login:
         installed = quote(f"/root/.giftledger-maintenance/{project}/maintenance-install.pyz")
-        paragraphs.append("启用本站网页维护（每站一次）\n在服务器终端执行 sudo -i，复制下面整段。它从本站 prepare 容器取出同版程序，"
+        tasks = ["① 网页维护服务，每次开机执行，确保重启后能使用维护页。"]
+        if root_sha:
+            tasks.append("② 网站证书自动续签，每天检查一次，剩余 30 天或更短时续签。")
+        tasks.append(("③" if root_sha else "②") + " 整站备份邮件提醒，每周执行一次。请先绑定收件人并确认收到测试邮件。")
+        paragraphs.insert(1, "★ 群晖站主必读\n建议在 DSM 的“控制面板 → 任务计划”为本站设置以下"
+                          + ("三个" if root_sha else "两个") + "任务，用户均选 root。\n"
+                          + "\n".join(tasks)
+                          + "\n邮件提醒不会自动备份。可在内网维护页手动备份，无需另外设置手动备份任务。")
+        paragraphs.insert(2, "★ 已有网站升级提醒\n升级前先完成整站备份并核验，等各项维护操作结束。"
+                          "在原项目更新 YAML 并重新构建后，请打开新生成的本说明，重新执行下方“安装或升级本站网页维护服务”中的整段安装命令。"
+                          "请在管理员终端执行，勿把安装命令填入开机任务。\n"
+                          "群晖已有任务无需重复创建。请对照下方说明逐项核对脚本和执行时间，脚本有变化时直接编辑原任务，缺少的任务再补建。")
+        paragraphs.append("★ 安装或升级本站网页维护服务（首次安装及版本升级后执行）\n在服务器终端执行 sudo -i，复制下面整段。它从本站 prepare 容器取出同版程序，"
                           "请先确认项目使用同一发行包的 YAML 和其中固定的镜像。命令核对 SHA-256、网址、项目及实例后安装，只为本站处理维护任务。Ubuntu 会启用本站的开机服务和证书定时任务。\n"
                           + host_helper_command(project, url, instance, "maintenance-install.pyz", "install")
                           + "\n★ 创建此触发任务后，群晖重启后才保持维护页面的启用状态，建议群晖设置此任务。\n"
-                          "群晖还需在“控制面板 → 任务计划 → 新增 → 触发的任务 → 用户定义的脚本”新建并启用任务，"
+                          "群晖还需在“控制面板 → 任务计划 → 新增 → 触发的任务 → 用户定义的脚本”新建并启用任务。已有本站开机任务请直接核对设置。"
                           f"用户选 root，事件选“开机”，名称可填 GiftLedger {project}。将下面一行粘贴到“任务设置”并保存。\n"
                           f"/usr/bin/python3 -I {installed} start --project {quote(project)}")
         paragraphs.append(
@@ -188,7 +200,7 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
                           f"取消尚未完成的换钥    {admin} cancel-key-change{project_arg}\n"
                           "用备份结果核对实际解密核验成功。旧备份仍需使用制作时对应的原钥匙。")
     resolved = all((directory, station, config))
-    get_dirs = 'printf "项目文件夹：%s\\nYAML：%s\\n站点文件夹：%s\\n" "$dir" "$cfg" "$station"'
+    get_dirs = 'printf "项目文件夹：%s\nYAML：%s\n站点文件夹：%s\n" "$dir" "$cfg" "$station"'
     update = (compose + ' run --rm --no-deps -e GIFTLEDGER_PROJECT_DIR="$dir" '
               '-e GIFTLEDGER_SITE_DIR="$station" -e GIFTLEDGER_GUIDE_CONFIG_FILE="$cfg" prepare refresh-guide')
     credentials = ("第一次密码用于 SSH 登录。若随后出现管理员授权提示，请先看菜单栏输入法；"
@@ -275,7 +287,7 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
         paragraphs.append("★ 创建此任务后，群晖才能自动更新网站证书，建议群晖设置此任务。\n"
                           "群晖自动续签网站证书\n在 DSM 为本站设置一次，每天检查。网站证书剩余 30 天或更短时才续签，沿用已信任的根证书。"
                           "实际换证时本站网页会短暂停用，请选平时少有人记账的时间，并与备份任务错开。\n"
-                          "1. 打开“控制面板 → 任务计划 → 新增 → 计划的任务 → 用户定义的脚本”。\n"
+                          "1. 已有本站续签任务请直接编辑。首次设置时，打开“控制面板 → 任务计划 → 新增 → 计划的任务 → 用户定义的脚本”。\n"
                           f"2. 在“常规”中将任务命名为 GiftLedger TLS {address.port or 443}，用户选 root，勾选“已启用”。"
                           "在“计划”中选每天一次，例如凌晨 03:15。\n"
                           "3. 在“任务设置”的脚本栏粘贴下面整段命令，连同首尾括号一起复制。"

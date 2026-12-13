@@ -113,6 +113,25 @@ test('login, About and personal data render tools for the local entry only', asy
     account:null, authMode:'login', registrationMode:'invite', inviteCode:'', credentials:{},
     profileForm:{}, busy:false, error:'', notice:'',
   }};
+  for (const [authMode, registrationMode, labels] of [
+    ['login', 'invite', ['密码']],
+    ['register', 'open', ['密码', '确认密码']],
+    ['register', 'invite', ['密码', '确认密码']],
+  ]) {
+    const html = await render('/src/pages/AuthPage.vue', {
+      ...authProps, state: { ...authProps.state, authMode, registrationMode },
+    });
+    const toggles = html.match(/<button\b[^>]*aria-controls="auth-password[^"]*"[^>]*>[\s\S]*?<\/button>/g) || [];
+    assert.equal(toggles.length, labels.length);
+    toggles.forEach((button, i) => {
+      assert.ok(button.includes('aria-label="显示' + labels[i] + '"'));
+      assert.ok(button.includes('aria-controls="auth-password' + (i ? '-confirmation' : '') + '"'));
+      assert.match(button, /aria-pressed="false"/);
+      assert.match(button, /type="button"/);
+      assert.match(button, /<svg[^>]*aria-hidden="true"[^>]*>.*<path/);
+      assert.doesNotMatch(button, />显示<|>隐藏</);
+    });
+  }
   assert.match(await render('/src/pages/AuthPage.vue', authProps), /凭邀请码注册/);
   authProps.state.authMode = 'register';
   assert.match(await render('/src/pages/AuthPage.vue', authProps), /name="invite_code"/);

@@ -64,17 +64,36 @@
 .auth-page .auth-field-help { color: var(--ui-muted); }
 .auth-page .auth-field-error { color: var(--ui-expense); }
 .auth-page .auth-password-control { position: relative; }
-.auth-page .auth-password-control input { padding-right: 62px; }
+.auth-page .auth-password-control input { padding-right: 52px; }
 .auth-page .auth-password-control button {
   position: absolute;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
   top: 0;
-  right: 4px;
+  right: 0;
+  width: 50px;
+  min-height: 44px;
   height: 100%;
-  min-width: 52px;
+  padding: 0;
   border: 0;
+  border-radius: 10px;
   background: transparent;
-  color: var(--ui-primary);
-  font-size: 12px;
+  color: #64748b;
+}
+.auth-page .auth-password-control button .ui-icon {
+  display: block;
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.85;
+  pointer-events: none;
+}
+.auth-page .auth-password-control button:is([aria-pressed="true"],:enabled:hover) { color: #0956c6; }
+html[data-theme="dark"] .auth-page .auth-password-control button { color: var(--ui-muted); }
+html[data-theme="dark"] .auth-page .auth-password-control button:is([aria-pressed="true"],:enabled:hover) { color: var(--ui-primary); }
+.auth-page .auth-password-control button:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: -5px;
 }
 .auth-page .auth-password-control input[aria-invalid="true"] { border-color: var(--ui-expense); }
 

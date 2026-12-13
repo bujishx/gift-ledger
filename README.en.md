@@ -13,7 +13,11 @@ Download the [docker-compose.yml](https://github.com/bujishx/gift-ledger/release
 
 For a second independent site on the same host, choose a different project name, another available HTTPS port and a separate empty folder. Both sites can use the same LAN IP. By default each site's data and backups are stored under its own folder.
 
-In the site’s `data/` folder, filenames begin with the project name and the first eight characters of the instance ID. Open the file ending in `-网站地址.txt` for the URL and the file ending in `-本站维护说明.txt` for the site's project name, instance and ready-to-copy maintenance commands. In an administrator terminal on the server, copy the full command under “启用本站网页维护（每站一次）”. Wait for “本站维护服务已就绪”. On Ubuntu this enables startup at boot. On DSM save the per-site boot task shown in the same section.
+In the site’s `data/` folder, filenames begin with the project name and the first eight characters of the instance ID. Open the file ending in `-网站地址.txt` for the URL and the file ending in `-本站维护说明.txt` for the site's project name, instance and ready-to-copy maintenance commands.
+
+**After installation and each version upgrade**, open the newly generated maintenance notes. Run the full installation command under “安装或升级本站网页维护服务（首次安装及版本升级后执行）” in an administrator terminal on the server. Wait for “本站维护服务已就绪” and check the version on the LAN maintenance page. Ubuntu enables startup at boot automatically.
+
+**On Synology DSM, we recommend three tasks per site**, all run as root. Start the maintenance service at boot, check the site certificate daily and run the email reminder weekly after testing delivery. Check the saved scripts and schedules against the new notes, edit existing tasks as needed and create only missing tasks. Use only the single startup line for the boot task. Reminders do not create backups.
 
 Transfer the certificate ending in `-本站根证书.cer` from that folder to your phone or Mac and compare its SHA-256 fingerprint before trusting it. The “核对公开根证书” block reads the Docker log over SSH and checks the certificate file on the server, including when the DSM log viewer is empty. A second download may have `(1)` in the filename. Match the fingerprint. Connect to your LAN or VPN, open the site, register, finish your profile and record a gift.
 

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, toRefs, watch } from 'vue';
+import UiIcon from '../components/UiIcon.vue';
 import './auth-page.css';
 
 const props = defineProps({ state: { type: Object, required: true }, actions: { type: Object, required: true }, maintenanceAvailable: Boolean });
@@ -109,36 +110,62 @@ function switchMode() {
         /><small v-if="isRegister" id="auth-username-rule" class="auth-field-help">4—30位，英文字母开头，可使用字母、数字和下划线；大写自动转为小写。</small></div>
         <div class="field">
           <label class="field-label" for="auth-password">密码<span class="auth-req" aria-hidden="true">*</span></label>
-          <div class="auth-password-control"><input
-            id="auth-password"
-            v-model="credentials.password"
-            :disabled="pending"
-            name="password"
-            :type="showPassword ? 'text' : 'password'"
-            required
-            :minlength="isRegister ? 8 : undefined"
-            maxlength="128"
-            :autocomplete="passwordAutocomplete"
-            :aria-describedby="isRegister ? 'auth-password-rule auth-required-note' : 'auth-required-note'"
-          /><button type="button" :disabled="pending" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" aria-controls="auth-password" @click="showPassword = !showPassword">{{ showPassword ? '隐藏' : '显示' }}</button></div>
+          <div class="auth-password-control">
+            <input
+              id="auth-password"
+              v-model="credentials.password"
+              :disabled="pending"
+              name="password"
+              :type="showPassword ? 'text' : 'password'"
+              required
+              :minlength="isRegister ? 8 : undefined"
+              maxlength="128"
+              :autocomplete="passwordAutocomplete"
+              :aria-describedby="isRegister ? 'auth-password-rule auth-required-note' : 'auth-required-note'"
+            />
+            <button
+              type="button"
+              :disabled="pending"
+              :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+              :title="showPassword ? '隐藏密码' : '显示密码'"
+              :aria-pressed="showPassword"
+              aria-controls="auth-password"
+              @click="showPassword = !showPassword"
+            >
+              <UiIcon :name="showPassword ? 'eye' : 'eyeOff'" />
+            </button>
+          </div>
           <small v-if="isRegister" id="auth-password-rule" class="auth-field-help">8—128个字符，可使用字母、数字、符号或中文；不能全为空格，也不能使用过于常见的密码。</small>
         </div>
         <div v-if="isRegister" class="field">
           <label class="field-label" for="auth-password-confirmation">确认密码<span class="auth-req" aria-hidden="true">*</span></label>
-          <div class="auth-password-control"><input
-            id="auth-password-confirmation"
-            ref="confirmationInput"
-            v-model="confirmation"
-            :disabled="pending"
-            name="password_confirmation"
-            :type="showConfirmation ? 'text' : 'password'"
-            required
-            maxlength="128"
-            autocomplete="new-password"
-            :aria-invalid="confirmationError"
-            :aria-describedby="confirmationError ? 'auth-confirmation-rule auth-confirmation-error' : 'auth-confirmation-rule'"
-            @blur="confirmationChecked = true"
-          /><button type="button" :disabled="pending" :aria-label="showConfirmation ? '隐藏确认密码' : '显示确认密码'" :aria-pressed="showConfirmation" aria-controls="auth-password-confirmation" @click="showConfirmation = !showConfirmation">{{ showConfirmation ? '隐藏' : '显示' }}</button></div>
+          <div class="auth-password-control">
+            <input
+              id="auth-password-confirmation"
+              ref="confirmationInput"
+              v-model="confirmation"
+              :disabled="pending"
+              name="password_confirmation"
+              :type="showConfirmation ? 'text' : 'password'"
+              required
+              maxlength="128"
+              autocomplete="new-password"
+              :aria-invalid="confirmationError"
+              :aria-describedby="confirmationError ? 'auth-confirmation-rule auth-confirmation-error' : 'auth-confirmation-rule'"
+              @blur="confirmationChecked = true"
+            />
+            <button
+              type="button"
+              :disabled="pending"
+              :aria-label="showConfirmation ? '隐藏确认密码' : '显示确认密码'"
+              :title="showConfirmation ? '隐藏确认密码' : '显示确认密码'"
+              :aria-pressed="showConfirmation"
+              aria-controls="auth-password-confirmation"
+              @click="showConfirmation = !showConfirmation"
+            >
+              <UiIcon :name="showConfirmation ? 'eye' : 'eyeOff'" />
+            </button>
+          </div>
           <small id="auth-confirmation-rule" class="auth-field-help">再次输入相同的密码。</small>
           <small v-if="confirmationError" id="auth-confirmation-error" class="auth-field-error" role="alert">两次输入的密码不一致</small>
         </div>

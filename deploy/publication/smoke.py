@@ -110,6 +110,44 @@ def wait_ready(compose, env, url, ca):
         time.sleep(2)
 
 
+def verify_web_first_boot(compose, env, url, ca):
+    """Exercise daemon startup order only in the disposable smoke project."""
+    project = env["COMPOSE_PROJECT_NAME"]
+    if not re.fullmatch(r"giftledger-ci-[0-9a-f]{10}", project) or compose[-2:] != ["-p", project]:
+        raise RuntimeError("Expected a disposable smoke project")
+
+    def output(*args):
+        return subprocess.check_output(args, env=env, text=True, timeout=45).strip()
+
+    def service_id(role):
+        cid = output(*compose, "ps", "--quiet", role)
+        if not re.fullmatch("[0-9a-f]{64}", cid):
+            raise RuntimeError(f"Expected one running {role} container")
+        return cid
+
+    web, api = service_id("web"), service_id("api")
+    # Compose would start dependencies first. Restart the existing containers
+    # directly, as the daemon can do after a host reboot.
+    output(*compose, "stop", "web", "api")
+    output("docker", "start", web)
+
+    def web_start():
+        fmt = "{{.State.Status}} {{.RestartCount}} {{.State.StartedAt}}"
+        row = output("docker", "inspect", "--type", "container", "--format", fmt, web)
+        if not row.startswith("running 0 "):
+            raise RuntimeError("Web exited or restarted while waiting for the API")
+        return row
+
+    started = web_start()
+    time.sleep(12)  # Span a full Web health interval with no API DNS record.
+    if web_start() != started or runtime_health(compose, env)["web"] != "running/starting":
+        raise RuntimeError("Web must stay running and wait for the missing API")
+    output("docker", "start", api)
+    wait_ready(compose, env, url, ca)
+    if web_start() != started:
+        raise RuntimeError("Web restarted during API recovery")
+
+
 def verify_backup_age(compose, env):
     # The selected release source may predate the native desktop tools.
     if not (ROOT / "deploy/single_yaml/native_age.py").is_file():
@@ -242,6 +280,7 @@ def smoke(yaml, pull):
             else:
                 ca = data / "本站根证书.cer"
             wait_ready(cmd, env, url, ca)
+            verify_web_first_boot(cmd, env, url, ca)
             enroll(cmd, env, work)
             wait_ready(cmd, env, url, ca)
             compose("run", "--rm", "-T", "backup")
