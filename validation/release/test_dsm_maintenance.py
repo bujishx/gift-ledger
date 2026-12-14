@@ -1,5 +1,6 @@
 """Exercise actual private files and IPC. Docker and NAS identities are synthetic."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -39,7 +40,7 @@ def fixture(monkeypatch, request):
                     and any(line.startswith("tmpfs /volume1 tmpfs ") for line in Path("/proc/mounts").read_text().splitlines()))
     if os.getenv("GL_TEST_TMPFS") == "1":
         assert cross_volume
-    with tempfile.TemporaryDirectory(dir="/root" if privileged else None) as tmp:
+    with tempfile.TemporaryDirectory(dir="/root" if privileged else None) as tmp, ExitStack() as pins:
         folder = Path(tmp).resolve()
         if not privileged:
             # Emulate container UIDs only on a non-root workstation; CI root containers use real modes.
@@ -49,7 +50,15 @@ def fixture(monkeypatch, request):
                 return os.stat_result(meta[:4] + ids.get((meta.st_dev, meta.st_ino), (0, 0)) + meta[6:])
             def chown(fd, uid, gid):
                 meta = fstat(fd)
-                ids[meta.st_dev, meta.st_ino] = uid, gid
+                key = meta.st_dev, meta.st_ino
+                if (uid, gid) == (0, 0):
+                    ids.pop(key, None)
+                    return
+                if key not in ids:
+                    # Do not let Linux reuse a retired request's inode for a new
+                    # link while the fake ownership table still references it.
+                    pins.callback(os.close, os.dup(fd))
+                ids[key] = uid, gid
             def trusted(path):
                 for parent in (path, *path.parents):
                     if parent == folder:
@@ -61,7 +70,8 @@ def fixture(monkeypatch, request):
             monkeypatch.setattr(os, "fstat", lambda fd: impersonate(fstat(fd)))
             monkeypatch.setattr(Path, "lstat", lambda p: impersonate(lstat(p)))
             monkeypatch.setattr(os, "fchown", chown)
-            monkeypatch.setattr(os, "listxattr", lambda *a: [], raising=False)
+            if not hasattr(os, "listxattr"):
+                monkeypatch.setattr(os, "listxattr", lambda *a, **kw: [], raising=False)
         base = folder / "system"
         base.mkdir(mode=0o700)
         monkeypatch.setattr(api, "BASE", base)
@@ -171,7 +181,7 @@ def fixture(monkeypatch, request):
                     out.write((op+"\n").encode())
                 return op
             sample(600)
-            yield argparse.Namespace(args=args, base=base, root=root, state=state, alias=alias,
+            yield argparse.Namespace(args=args, base=base, root=root, state=state, alias=alias, privileged=privileged,
                                      actual_start=actual_start, actual_pids=actual_pids,
                                      package=package, record=record, station=station, starts=starts,
                                      requests=requests, status=status, folder=folder, queue=queue, sample=sample)
@@ -296,7 +306,9 @@ def test_ubuntu_verified_service_entry_rebuild_and_queue(fixture, monkeypatch):
     compile(argv[3], "launcher", "exec")
     if sys.platform == "linux" and Path("/.dockerenv").is_file():
         result = subprocess.run([sys.executable, *argv[1:6], "--help"], capture_output=True)
-        assert result.returncode == 0, result.stderr
+        # The new interpreter sees the real owner. A non-root fixture in /tmp
+        # must be rejected even when the digest is correct.
+        assert result.returncode == (0 if f.privileged else 78), result.stderr
         bad = subprocess.run([sys.executable, *argv[1:4], "a"*64, str(rescue), "--help"], capture_output=True)
         assert bad.returncode == 78
     launch = Mock()
