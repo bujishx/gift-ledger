@@ -38,6 +38,30 @@ const backupHelp = document.querySelector("#backup-help");
 const initialBackupHelp = backupHelp.textContent;
 document.querySelector("#site").textContent = location.origin;
 
+function serviceControlIssue(code) {
+  const match = /^dsm_(web|api)_registration_(missing|sync_failed|disabled|invalid)$/.exec(code);
+  if (match) {
+    const role = match[1] === "web" ? "Web" : "API";
+    const reason = {
+      missing: "缺少容器登记", sync_failed: "容器登记同步失败",
+      disabled: "登记的启用状态与运行状态不符", invalid: "容器登记无法核验",
+    }[match[2]];
+    return "群晖 " + role + " " + reason + "。请在 Container Manager 核对本站项目和该容器，保留原容器、备份和钥匙。";
+  }
+  if (code === "container_manager_identity_outdated")
+    return "群晖登记的 Web 或 API 编号与现有容器不符。请保留原容器，按《站主升级》核对本站登记。";
+  if (["container_manager_not_ready","dsm_engine_changed","CM_vendor_file_set_unreviewed"].includes(code))
+    return "无法核实群晖 Container Manager。请核对套件版本和运行状态。";
+  if (["ubuntu_host_required","ubuntu_docker_not_trusted"].includes(code))
+    return "无法核实本站登记的 Ubuntu Docker 环境，请管理员核对宿主机和 Docker 安装。";
+  if (["restore_original_service_state_changed","service_control_identity_changed","service_control_state_changed",
+       "service_control_unavailable","service_identity_changed_reenroll_required","service_not_healthy",
+       "service_not_stable","database_not_running","original_service_identity_changed",
+       "compose_service_missing_or_ambiguous","compose_service_identity_mismatch"].includes(code))
+    return "无法核实本站原容器或运行状态。请保留现有容器，核对项目和 Web、API、数据库的健康状态。";
+  return "";
+}
+
 const backupProgress = {
   queued: {button: "等待执行", title: "备份已提交，无需重复点击。", instruction: "可以关闭此页，稍后回来点「查看备份结果」。"},
   running: {button: "备份中", title: "正在备份，请稍候。", instruction: "网站恢复后，点「查看备份结果」确认是否成功。"},
@@ -52,6 +76,7 @@ const messages = {
 // Keep an uncertain submission's ID for a retry in this tab; never persist the owner credential.
 let submission;
 let backupState = "idle";
+let maintenanceBlocked = false;
 let backupRequest = null;
 const downloadBackup = document.querySelector("#download-backup");
 let verifiedBundle = null;
@@ -67,7 +92,7 @@ function updateBackupControls() {
   const progress = backupProgress[backupState];
   const blocked = Boolean(progress) || backupState === "needs_review";
   startBackup.textContent = progress?.button || "开始备份";
-  startBackup.disabled = blocked || Boolean(backupRequest);
+  startBackup.disabled = blocked || maintenanceBlocked || Boolean(backupRequest);
   checkBackup.disabled = Boolean(backupRequest);
   checkBackup.className = blocked ? "primary" : "outline";
   backupHelp.textContent = progress ? "备份期间，记账网站会短暂离线。" : initialBackupHelp;
@@ -83,7 +108,15 @@ function resetBackupView() {
   updateBackupControls();
 }
 
+function backupWording(progress) {
+  if (maintenanceBlocked && backupState === "queued") {
+    return {title: "请求仍在排队，尚未开始备份。", instruction: "请勿重复提交。维护服务恢复后可能自动执行，请先核对原任务。"};
+  }
+  return progress;
+}
+
 function showBackupProgress(data, progress) {
+  progress = backupWording(progress);
   const card = document.querySelector("#backup-progress").content.firstElementChild.cloneNode(true);
   card.querySelector("strong").textContent = progress.title;
   card.querySelector(".backup-instruction").textContent = progress.instruction;
@@ -128,7 +161,9 @@ async function readOrStartBackup(backup, initial = false) {
     if (accessMode === "owner" && [401, 403].includes(response.status)) return expiredOwnerSession();
     if (!response.ok && (response.status !== 409 || !data.state)) {
       if (response.status === 409) submission = undefined;
-      result.textContent = typeof data.detail === "string" ? data.detail : "无法读取维护结果，请稍后查看。";
+      if (accessMode === "owner" && response.status === 503) showAvailability({state:"unknown"});
+      const reason = data.detail ?? data.error?.message;
+      result.textContent = typeof reason === "string" ? reason : "无法读取维护结果，请稍后查看。";
       return;
     }
     backupState = data.state;
@@ -160,7 +195,7 @@ async function readOrStartBackup(backup, initial = false) {
       backup_destination_space_low: "备份所在存储卷的可用空间不足。请先腾出空间，再提交备份。",
       insufficient_disk_space: "备份所在存储卷的可用空间不足。请先腾出空间，再提交备份。",
     };
-    if (data.code) lines.push(capacity[data.code] || "原因 " + data.code);
+    if (data.code) lines.push(serviceControlIssue(data.code) || capacity[data.code] || "原因 " + data.code);
     result.textContent = lines.join("\n");
   } catch {
     if (!controller.signal.aborted)
@@ -196,7 +231,7 @@ async function showRestore(token, project) {
   try {
     restoreView = await import("/maintenance/site-restore.js");
     if (accountSession === token) restoreView.setOwner({
-      project,
+      project, serviceControlIssue,
       request: (path, body, signal) => ownerRequest(token, path, body, signal),
       sendChunk: (path, data, signal) => fetch("/api/v1/maintenance/" + path, {
         method: "POST", headers: {Authorization: "Bearer " + token, "Content-Type": "application/octet-stream"},
@@ -260,6 +295,8 @@ function ownerRequest(token, path, body, signal) {
 // No business cookie, backup authorization code, or value read from storage can open this panel.
 async function setMaintenanceOwnerSession(token) {
   resetBackupView();
+  resetLocalCheck();
+  document.querySelector("#backup-check").hidden = true;
   accountSession = null;
   ownerConsole.setOwner(null);
   keyEnrollment?.setOwner(null);
@@ -278,6 +315,7 @@ async function setMaintenanceOwnerSession(token) {
     if (view !== accountView || data.authenticated !== true || data.role !== "site_owner" ||
         typeof data.project !== "string" || !data.project) return false;
     accountSession = token;
+    document.querySelector("#backup-check").hidden = false;
     ownerConsole.setOwner({token,project:data.project,instance:data.instance});
     showKeyEnrollment(token, data.project, data.instance);
     showRestore(token, data.project);
@@ -569,7 +607,35 @@ window.addEventListener("pagehide", () => {
   ownerFeedback.textContent = "";
   setMaintenanceOwnerSession(null);
 });
-const ownerConsole = createOwnerConsole({request:ownerRequest, expired:expiredOwnerSession});
+function showAvailability(health) {
+  const warning = document.querySelector("#maintenance-warning");
+  maintenanceBlocked = Boolean(health && health.state !== "ready");
+  warning.hidden = !maintenanceBlocked;
+  const names = ["restore-start", "restore-confirm", "key-old", "key-new", "key-confirm",
+    "lifecycle-prepare", "lifecycle-recover"];
+  for (const id of names) document.querySelector("#" + id).inert = maintenanceBlocked;
+  updateBackupControls();
+  if (backupState === "queued" && result.querySelector(".backup-progress")) {
+    const copy = backupWording(backupProgress.queued);
+    result.querySelector(".backup-progress strong").textContent = copy.title;
+    result.querySelector(".backup-instruction").textContent = copy.instruction;
+  }
+  const reason = document.querySelector("#maintenance-reason");
+  const advice = document.querySelector("#maintenance-advice");
+  reason.textContent = advice.textContent = "";
+  if (!maintenanceBlocked) return;
+  const reasons = {
+    stale: "维护服务采样已过期", offline: "维护服务已停止", review: "维护任务需要管理员核对",
+    clock: "服务器采样时间异常", checking: "正在检查维护服务…",
+  };
+  reason.textContent = reasons[health.state] || "暂时无法核实维护服务状态";
+  const last = health.sampled_at ? "上次采样成功时间 " + new Date(health.sampled_at).toLocaleString("zh-CN", {hour12:false}) + "。" : "";
+  const queue = health.backup_state === "queued" ? "原备份仍在排队，尚未执行，请勿重复提交。" : "";
+  advice.textContent = health.state === "checking" ? "" : last + queue +
+    "已暂停新备份、钥匙登记和恢复。可以查询原任务。若刚开机或有任务正在运行，请稍后复查。持续异常时，请按《本站维护说明》检查开机任务与维护服务。";
+}
+const ownerConsole = createOwnerConsole({request:ownerRequest, expired:expiredOwnerSession, showAvailability});
+const resetLocalCheck = setupLocalCheck();
 loadAccessMethods();
 
 downloadBackup.addEventListener("click", async () => {
@@ -621,3 +687,82 @@ downloadBackup.addEventListener("click", async () => {
     }
   }
 });
+
+// This card never receives a session token or a request callback.
+function setupLocalCheck() {
+  const el = name => document.querySelector("#check-" + name);
+  const files = el("files"), key = el("key"), run = el("run"), status = el("status");
+  const defaults = {files:el("files-label").textContent, key:el("key-label").textContent};
+  let worker;
+  function controls() {
+    for (const field of ["files", "key"]) {
+      const input = el(field), label = el(field + "-label");
+      const count = input.files?.length || 0;
+      input.disabled = el("pick-" + field).disabled = !!worker;
+      label.textContent = count > 1 ? "已选择 " + count + " 个文件" : count ? input.files[0].name : defaults[field];
+      label.title = count === 1 ? input.files[0].name : "";
+      label.toggleAttribute("data-selected", count > 0);
+    }
+    run.disabled = !!worker || !files.files.length || !key.files.length;
+    run.textContent = worker ? "正在核对…" : "开始核对";
+    el("close").textContent = worker ? "取消并收起" : "收起";
+  }
+  function show(message = "", result = null, failed = false) {
+    el("message").textContent = message;
+    el("details").hidden = !result;
+    el("project").textContent = result?.project || "";
+    el("date").textContent = result ? new Date(result.completedAt).toLocaleString("zh-CN", {hour12:false}) : "";
+    // Keep all digits selectable without stranding a few on the last line.
+    el("id").textContent = "";
+    if (result) el("id").append(result.id.slice(0, 16), document.createElement("wbr"), result.id.slice(16));
+    status.className = failed ? "check-error" : result ? "key-state verified" : "key-state";
+    status.hidden = !message;
+  }
+  function clear() {
+    worker?.terminate();
+    worker = null;
+    files.value = key.value = "";
+    controls();
+  }
+  function collapse() {
+    clear();
+    show();
+    el("body").hidden = true;
+    el("open").hidden = false;
+    el("open").setAttribute("aria-expanded", "false");
+  }
+  for (const field of ["files", "key"]) {
+    el("pick-" + field).addEventListener("click", () => el(field).click());
+    el(field).addEventListener("change", () => { show(); controls(); });
+  }
+  el("open").addEventListener("click", () => {
+    controls();
+    el("body").hidden = false;
+    el("open").hidden = true;
+    el("open").setAttribute("aria-expanded", "true");
+    el("pick-files").focus({preventScroll:true});
+  });
+  el("close").addEventListener("click", () => { collapse(); el("open").focus(); });
+  run.addEventListener("click", () => {
+    if (worker || run.disabled) return;
+    const fail = () => {
+      clear();
+      show("本机核对工具未能运行。请重新打开维护页，或换用新版浏览器。", null, true);
+    };
+    try {
+      show("正在准备本机核对…");
+      const job = worker = new Worker("/maintenance/backup-check-worker.js");
+      job.onerror = job.onmessageerror = () => { if (worker === job) fail(); };
+      job.onmessage = ({data}) => {
+        if (worker !== job) return;
+        if (data.progress) return show(data.progress);
+        clear();
+        if (data.result) show("核对通过，钥匙匹配，备份完整。", data.result);
+        else show(data.error, null, true);
+      };
+      job.postMessage({files:[...files.files], key:key.files[0]});
+      controls();
+    } catch { fail(); }
+  });
+  return collapse;
+}

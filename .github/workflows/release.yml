@@ -87,6 +87,8 @@ jobs:
           printf '%s' "$HUB_TOKEN" | skopeo login --authfile "$REGISTRY_AUTH_FILE" --username "$HUB_LOGIN" --password-stdin docker.io
           unset HUB_TOKEN
           export GIFTLEDGER_PUBLIC_SOURCE="$GITHUB_WORKSPACE/selected-source"
+          GIFTLEDGER_SOURCE_EPOCH=$(git -C "$GITHUB_WORKSPACE/tested-checkout" show -s --format=%ct "$TESTED_SHA")
+          export GIFTLEDGER_SOURCE_EPOCH
           python3 deploy/publication/images.py publish "$RUNNER_TEMP/candidate" --commit "$TESTED_SHA" --namespace "$HUB_NAMESPACE" --version "$VERSION" --assets "$RUNNER_TEMP/release"
       - name: Install and back up using the public digest-pinned YAML
         run: sudo env GIFTLEDGER_PUBLIC_SOURCE="$GITHUB_WORKSPACE/selected-source" python3 deploy/publication/smoke.py --published "$RUNNER_TEMP/release/docker-compose.yml"

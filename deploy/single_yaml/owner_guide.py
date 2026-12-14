@@ -68,11 +68,21 @@ def host_helper_command(project, url, instance, filename, action, *, interactive
     guard = '[ "$(id -u)" -eq 0 ]'
     if interactive:
         guard += ' && [ -t 0 ] && [ -t 1 ] && [ -t 2 ]'
+    setup = f'd={DSM_DOCKER}\n[ -x "$d" ] || d=/usr/bin/docker\n[ -x "$d" ] || d=/usr/local/bin/docker\n'
+    if action in ("boot", "health"):
+        setup = f'd={DSM_DOCKER}\n'
+        if action == "boot":
+            lookup, validate = find.split("\n", 1)
+            find = ('n=0\nuntil [ -x "$d" ] && ' + lookup + ' 2>/dev/null && [ -n "$id" ]; do\n'
+                      '  n=$((n+1)); [ "$n" -lt 150 ] || { echo "容器服务或本站 prepare 容器未就绪" >&2; exit 1; }\n'
+                      '  sleep 2\ndone\n' + validate)
+        else:
+            setup += ('read -r up rest < /proc/uptime\n'
+                      '[ "${up%%.*}" -ge 420 ] || { echo "开机宽限期内，下次巡检再核对。"; exit 0; }\n')
     return (
         "(\nset -eu\n" + guard
         + ' || { echo "请在服务器管理员终端运行（sudo -i）。" >&2; exit 1; }\n'
-        + f'd={DSM_DOCKER}\n[ -x "$d" ] || d=/usr/bin/docker\n'
-        + '[ -x "$d" ] || d=/usr/local/bin/docker\n'
+        + setup
         + f'p={quote(project)}\n' + find + '\n'
         + 'station=$("$d" --host unix:///var/run/docker.sock inspect -f '
           "'{{range .Mounts}}{{if eq .Destination \"/station\"}}{{.Source}}{{end}}{{end}}' "
@@ -131,8 +141,9 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
         if root_sha:
             tasks.append("② 网站证书自动续签，每天检查一次，剩余 30 天或更短时续签。")
         tasks.append(("③" if root_sha else "②") + " 整站备份邮件提醒，每周执行一次。请先绑定收件人并确认收到测试邮件。")
+        tasks.append(("④" if root_sha else "③") + " 独立巡检，每 5 分钟执行一次，异常时由 DSM 通知。")
         paragraphs.insert(1, "★ 群晖站主必读\n建议在 DSM 的“控制面板 → 任务计划”为本站设置以下"
-                          + ("三个" if root_sha else "两个") + "任务，用户均选 root。\n"
+                          + ("四个" if root_sha else "三个") + "任务，用户均选 root。\n"
                           + "\n".join(tasks)
                           + "\n邮件提醒不会自动备份。可在内网维护页手动备份，无需另外设置手动备份任务。")
         paragraphs.insert(2, "★ 已有网站升级提醒\n升级前先完成整站备份并核验，等各项维护操作结束。"
@@ -144,8 +155,34 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
                           + host_helper_command(project, url, instance, "maintenance-install.pyz", "install")
                           + "\n★ 创建此触发任务后，群晖重启后才保持维护页面的启用状态，建议群晖设置此任务。\n"
                           "群晖还需在“控制面板 → 任务计划 → 新增 → 触发的任务 → 用户定义的脚本”新建并启用任务。已有本站开机任务请直接核对设置。"
-                          f"用户选 root，事件选“开机”，名称可填 GiftLedger {project}。将下面一行粘贴到“任务设置”并保存。\n"
-                          f"/usr/bin/python3 -I {installed} start --project {quote(project)}")
+                          f"用户选 root，事件选“开机”，名称可填 GiftLedger {project}。将下面整段粘贴到“任务设置”。"
+                          "开机与巡检脚本绑定本版程序摘要，每次升级后都要一起更新。请启用异常通知并保存运行结果。\n"
+                          + host_helper_command(project, url, instance, "maintenance-install.pyz", "boot"))
+        paragraphs.append("★ 群晖独立巡检\n新建计划的任务，用户选 root，每天每 5 分钟运行下方整段。"
+                          "在 DSM 设置通知收件人，任务中启用仅在异常结束时发送运行详情，手动测试一次通知。"
+                          "开机后 7 分钟内暂缓巡检。进程离线或采样过期连续两次才告警，缺少程序或绑定等异常立即报错。"
+                          "巡检不会启动备份，也不会强制重启进程。请保留已退出的 prepare 容器。"
+                          "若采样异常，请检查开机任务的运行结果及原任务。设备关机或任务本身未调度时，需站外监测。\n"
+                          + host_helper_command(project, url, instance, "maintenance-install.pyz", "health"))
+        paragraphs.append("群晖维护资料与故障处理\n私有资料位于本站数据卷根目录下的 @giftledger-maintenance/"
+                          + project + "，系统目录仅保留兼容入口。不要共享私有目录。"
+                          "确认原任务结束、站点一致后可手动运行新版开机任务，核对维护采样连续更新两次。")
+        paragraphs.append("★ Ubuntu 独立巡检\n安装命令会配置 systemd 服务和定时器。"
+                          f"私有资料保存在 /var/lib/giftledger-maintenance/{project}，独立校验副本在 /etc/giftledger-maintenance/{project}。"
+                          "保留已退出的 prepare 容器。启动时仅补回可验证的缺失程序和兼容入口。"
+                          "定时器启用约 7 分钟后首次巡检，此后每 5 分钟检查一次。连续两次离线或采样过期时告警。"
+                          "程序或绑定缺失等异常在巡检发现时即报错。告警写入本机日志和控制台，远程通知需另行配置。\n"
+                          f"systemctl status giftledger-maintenance-{project}.service giftledger-health-{project}.timer\n"
+                          f"journalctl -u giftledger-health-{project}.service -u giftledger-alert-maintenance-{project}.service -n 30\n"
+                          "核对站点、绑定和原任务，确认已空闲后，若服务已停止，可手动启动并核对采样连续更新两次。\n"
+                          f"systemctl start giftledger-maintenance-{project}.service")
+        paragraphs.append("群晖和 Ubuntu 核对排队任务与重新绑定\n"
+                          "若仅有未启动的旧备份阻塞，请核实离机备份后运行下一行，确认留存并撤销原请求。其他任务请先核对原始回执。\n"
+                          f"/usr/bin/python3 -I {installed} review-queue --project {quote(project)}\n"
+                          "仅在原站私有绑定已丢失、核实站点和离机备份且停止写入后，才可在交互式 root 终端执行以下整段。"
+                          "请对照原记录核实实例和任务编号。未完成的恢复、登记和换钥会阻止重新绑定。"
+                          "完成后请核对账号、任务、提醒设置和钥匙，另做一次网页备份并验证。\n"
+                          + host_helper_command(project, url, instance, "maintenance-install.pyz", "rebind", interactive=True))
         paragraphs.append(
             f"站点维护网页    {url.rstrip('/')}/maintenance\n"
             "从下方领取本站登录码，或用已设置的站主密码登录。登录后在“站点总览”核对项目名和实例短号。打开“维护操作”使用钥匙、备份和恢复入口。\n"
@@ -266,9 +303,12 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
     site_args = '--project "$p" --station "$station"'
     dsm_backup = copy_program + "\n" + run_program + " " + site_args
     paragraphs.append("手动备份\n首次使用须先登记本站备份钥匙。群晖需要服务器上的 Python 3.8 或以上版本。任务会先核对 Container Manager 的版本文件，目前支持 24.0.2-1543 和 24.0.2-1606。开头若显示 CM_vendor_file_set_unreviewed，任务会在停止网站之前退出；请将套件中心显示的版本号和任务运行结果反馈给项目维护者。"
+                      "群晖会核对本站 Web 和 API 容器登记。若缺失，程序会向套件查询以尝试补齐。若已有登记冲突，请保留原容器，核对项目、编号和启用状态。"
                       "在“控制面板 → 任务计划”建立停用排程的用户自定义脚本，"
                       "用户选 root，粘贴本段，保存后点“运行”。Ubuntu 在服务器终端粘贴本段。备份期间网站会短暂暂停。\n" +
-                      block('cd "$dir"\nif [ -x ' + DSM_DOCKER + ' ]; then\n  ' +
+                      block('cd "$dir"\nif [ -x ' + DSM_DOCKER + ' ] || [ -e /etc.defaults/synoinfo.conf ] || '
+                            '[ -d /var/packages/ContainerManager ] || [ -L /var/packages/ContainerManager ]; then\n'
+                            '  [ -x ' + DSM_DOCKER + ' ] || { echo "请先核对群晖 Container Manager 是否已就绪。" >&2; exit 1; }\n  ' +
                             dsm_backup.replace('\n', '\n  ') + '\nelse\n  ' + compose + ' run --rm backup\nfi') +
                       "\n看到“已实际解密核验”后，将站点文件夹中 backups/artifacts/ 下本次编号对应的整份五文件备份复制到另一台设备。原钥匙另行保管。")
     if root_sha:

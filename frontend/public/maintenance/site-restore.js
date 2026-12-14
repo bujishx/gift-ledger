@@ -97,7 +97,7 @@ function show(data) {
       maintenance_memory_unavailable: "无法读取目标站服务器的可用内存，请先检查服务器状态。",
       restore_destination_space_low: "目标站数据卷的可用空间不足。请腾出空间，或选择容量更大的独立空站。",
     };
-    lines.push(capacity[data.code] || "原因 " + data.code);
+    lines.push(owner.serviceControlIssue?.(data.code) || capacity[data.code] || "原因 " + data.code);
   }
   if (data.operation_id) lines.push("恢复任务 " + data.operation_id);
   el("feedback").textContent = lines.join("\n");

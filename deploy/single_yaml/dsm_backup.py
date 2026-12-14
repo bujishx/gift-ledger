@@ -5,7 +5,10 @@ import os
 from pathlib import Path
 import pkgutil
 import re
+import stat
+import subprocess
 import sys
+import time
 from uuid import uuid4
 
 import backup_ops as ops
@@ -13,6 +16,28 @@ import backup_site as site
 from dsm_events import adapter, io, observer, provider, target
 
 WEB_BACKUP_SESSION_BINDING = 1
+
+
+def bound_engine(cfg):
+    """Use the installed platform, even when a DSM update hides its Docker binary."""
+    platform = cfg.get("platform", "dsm")  # Legacy bindings were DSM only.
+    if platform == "dsm":
+        path = target.PACKAGE_ALIAS / "target/usr/bin/docker"
+        ops.require(os.access(path, os.X_OK), "container_manager_not_ready")
+        package = target.Package.discover(backup_events=True)
+        ops.require(path.resolve(strict=True) == (package.target / "usr/bin/docker").resolve(strict=True),
+                    "dsm_engine_changed")
+        return path, package
+    ops.require(platform == "ubuntu" and sys.platform == "linux"
+                and not os.path.lexists("/etc.defaults/synoinfo.conf")
+                and not os.path.lexists(target.PACKAGE_ALIAS), "ubuntu_host_required")
+    path = Path("/usr/bin/docker")
+    for part in (path, *path.parents):
+        meta = part.lstat()
+        ops.require((stat.S_ISREG if part == path else stat.S_ISDIR)(meta.st_mode)
+                    and meta.st_uid == 0 and not meta.st_mode & 0o022, "ubuntu_docker_not_trusted")
+    ops.require(os.access(path, os.X_OK), "ubuntu_docker_not_trusted")
+    return path, None
 
 
 class HostSite(site.SiteBindings):
@@ -74,6 +99,102 @@ class EventBinding(target.Binding):
         current = target.Package.discover(backup_events=True)
         ops.require(current.identity() == self.package.identity() and current.build == self.package.build,
                     "container_manager_changed_during_backup")
+
+    def registration(self, role, running):
+        try:
+            registration = self.checked_registration(role)
+        except target.MissingRegistration:
+            raise
+        except (OSError, ValueError, TypeError) as exc:
+            if str(exc) == "container_manager_identity_outdated":
+                raise
+            raise ValueError("dsm_" + role + "_registration_invalid") from None
+        if running and not registration["enabled"]:
+            raise ValueError("dsm_" + role + "_registration_disabled")
+
+    def sync_missing(self, role):
+        # CM can materialize a missing profile on get. Never author a vendor file,
+        # change an existing registration, list other projects, or stop a service.
+        ops.require(role in ("web", "api"), "CM_registration_scope_invalid")
+        name = self.PROJECT + "-" + role + "-1"
+        argv = [str(self.API), "--exec", "api=SYNO.Docker.Container", "version=1",
+                "method=get", "name=" + json.dumps(name)]
+        try:
+            response = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, timeout=15, encoding="utf-8", check=False)
+            self.parse_ack(response.stdout, response.returncode)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            # Native replies may include private container settings.
+            raise ValueError("dsm_" + role + "_registration_sync_failed") from None
+        for attempt in range(11):
+            try:
+                return self.registration(role, True)
+            except target.MissingRegistration:
+                if attempt == 10:
+                    raise
+                time.sleep(.2)
+
+
+class ControlPreflightError(ops.BackupOpsError):
+    """A service check failed before the coordinator created a stop session."""
+    control_preflight_only = True
+
+
+def check_service_control(host, profile, package, *, original=None):
+    """Check both services before permission to stop. Never run during status or cleanup."""
+    def current():
+        services = host.services(profile, host.docker)
+        for role in ("web", "api", "db"):
+            name = profile["project"] + "-" + role + "-1"
+            ops.require(profile["containers"][role]["name"] == name and services[role]["name"] == "/" + name,
+                        "service_control_identity_changed")
+            if original is not None:
+                ops.require(all(services[role][k] == original[role][k] for k in ("id", "image", "mounts", "running")),
+                            "restore_original_service_state_changed")
+        return services
+
+    def engine_id():
+        engine = json.loads(host.docker.call("info", "--format", "{{json .ID}}", timeout=15))
+        ops.require(isinstance(engine, str) and engine and engine == profile.get("engine_id", engine),
+                    "docker_engine_identity_changed")
+        return engine
+
+    try:
+        before = current()
+        if package is None:  # Ubuntu controls the verified Docker IDs directly.
+            return
+        engine = engine_id()
+        bound = EventBinding(dict(profile, engine_id=engine), package)
+        roles = ("web", "api")
+        missing = []
+        for role in roles:
+            try:
+                bound.registration(role, before[role]["running"])
+            except target.MissingRegistration:
+                if not before[role]["running"]:
+                    raise
+                missing.append(role)
+        if not missing:
+            return
+        for role in missing:
+            bound.validate_package()
+            ops.require(engine_id() == engine, "docker_engine_identity_changed")
+            live = current()
+            ops.require(all(live[k]["running"] == before[k]["running"] for k in roles), "service_control_state_changed")
+            try:
+                bound.registration(role, True)
+            except target.MissingRegistration:
+                bound.sync_missing(role)
+        ops.require(engine_id() == engine, "docker_engine_identity_changed")
+        after = current()
+        for role in roles:
+            ops.require(after[role]["running"] == before[role]["running"], "service_control_state_changed")
+            bound.registration(role, after[role]["running"])
+    except (ops.BackupOpsError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        code = target.safe_code(exc)
+        if "_" not in code:
+            code = "service_control_unavailable"
+        raise ControlPreflightError(code) from None
 
 
 class EventEnvironment(io.Environment):
@@ -150,16 +271,15 @@ def run_bound(host, project, package, docker, expected_instance, engine_session,
     profile["engine_id"] = json.loads(docker.call("info", "--format", "{{json .ID}}"))
     ops.require(isinstance(profile["engine_id"], str) and profile["engine_id"], "docker_engine_identity_missing")
     binding = EventBinding(profile, package)
-    if key_change is not None:
-        # Detect a stale DSM project registration before claiming a new backup session.
-        # The stop provider verifies it again under the engine lock immediately before use.
-        for role in ("web", "api"):
-            binding.checked_registration(role)
     state, _ = host.directories()
     reports = ops.mkdir(state / "dsm-events")
     io.checked_directory(reports)
     with ops.host_lock(reports):
         reconcile_events(reports, package, docker)
+        # An interrupted session keeps its original proof and recovery rules.
+        if not recover and not any(row["stage"] not in ("finished", "preflight-failed")
+                                   or row.get("private_cleanup_pending") for _, row in ops.run_records(state)):
+            check_service_control(host, profile, package)
         return run_with_events(host, profile, docker, package, binding, reports, engine_session=engine_session, recover=recover)
 
 

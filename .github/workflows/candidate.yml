@@ -54,7 +54,9 @@ jobs:
       - name: Offline recovery and backup ownership tests
         run: /usr/bin/python3 -m pytest -q -p no:cacheprovider validation/release
       - name: Build all five Linux/amd64 images
-        run: python3 deploy/publication/images.py build "$RUNNER_TEMP/candidate" --commit "$GITHUB_SHA"
+        run: |
+          epoch=$(git -C "$GITHUB_WORKSPACE/checkout" show -s --format=%ct "$GITHUB_SHA")
+          GIFTLEDGER_SOURCE_EPOCH="$epoch" python3 deploy/publication/images.py build "$RUNNER_TEMP/candidate" --commit "$GITHUB_SHA"
       - name: Verify key recovery and rotation with the candidate's age binaries
         run: |
           docker run --rm --pull=never --network none --read-only --user 0:0 \

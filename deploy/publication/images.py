@@ -288,6 +288,7 @@ def build_candidate(out, commit):
             "backup",
             ROOT / "deploy/single_yaml/backup.Dockerfile",
             CLIENTS=local("clients"),
+            GIFTLEDGER_SOURCE_EPOCH=os.environ.get("GIFTLEDGER_SOURCE_EPOCH", ""),
             BASE=local("installer"),
         )
     finally:
@@ -350,13 +351,25 @@ def has_network_guide():
 
 
 def write_site_tools_zip(path, yaml_bytes, *, windows=False):
+    # Import only from release control, never execute a selected checkout.
+    sys.path.insert(0, str(HERE.parents[1] / "backend/app/services"))
+    try:
+        from archive_time import source_time, zip_entry
+    finally:
+        sys.path.pop(0)
+    # A retry of a pre-timestamp release must reproduce its original asset bytes.
+    modern = (ROOT / "backend/app/services/archive_time.py").is_file()
+    instant = source_time(ROOT / MANIFEST) if modern else None
     with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as z:
 
         def member(name, data):
-            entry = zipfile.ZipInfo(name, date_time=(2000, 1, 1, 0, 0, 0))
-            entry.compress_type = zipfile.ZIP_DEFLATED
-            entry.create_system = 3
-            entry.external_attr = 0o100644 << 16
+            if instant is None:
+                entry = zipfile.ZipInfo(name, date_time=(2000, 1, 1, 0, 0, 0))
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                entry.create_system = 3
+                entry.external_attr = 0o100644 << 16
+            else:
+                entry = zip_entry(name, instant, mode=0o100644, compression=zipfile.ZIP_DEFLATED)
             z.writestr(entry, data)
 
         key_tool = selected_file("deploy/single_yaml/mac_backup_key.py")
@@ -402,9 +415,13 @@ def release_files(out, refs, repository, version):
     if len(namespaces) != 1:
         raise ValueError("Release images must belong to one Docker Hub publisher")
     release = {"version": version, "namespace": namespaces.pop(), "digests": digests}
-    yaml = f"# {version} · Linux/amd64\n" + render(refs).replace(
-        "单文件安装候选版", "单文件安装", 1
-    )
+    yaml = render(refs)
+    heading = "# 往来有礼 · 单文件安装 · "
+    if yaml.startswith(heading + "开发版\n"):
+        yaml = heading + version + "\n" + yaml.split("\n", 1)[1]
+    else:
+        # Keep old published YAML and bundled tools byte-identical on a retry.
+        yaml = f"# {version} · Linux/amd64\n" + yaml.replace("单文件安装候选版", "单文件安装", 1)
     placeholder = 'io.giftledger.release-images: ""'
     if yaml.count(placeholder) != 1:
         raise ValueError("Expected one release image manifest on the prepare service")

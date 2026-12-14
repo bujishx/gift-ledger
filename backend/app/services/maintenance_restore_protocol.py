@@ -124,6 +124,9 @@ def public(raw, binding):
             and r["gift_count"] == data["preview"]["gift_count"]
             and wire.matches(re.compile(r"-?[0-9]+\.[0-9]{2}"), r["cash_amount_all_gift_records"])
         )
+    # Old hosts could keep the previous failure code after a fully verified review.
+    if state == "succeeded":
+        data.pop("code", None)
     return data
 
 

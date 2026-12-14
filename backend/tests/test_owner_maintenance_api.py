@@ -84,6 +84,16 @@ def site(monkeypatch, tmp_path):
     project = "qa-owner"
     binding = {"instance_id": site_id, "project": project, "origin": ORIGIN}
     (root / "owner-site.json").write_text(json.dumps(binding))
+    (root / "status" / "overview.json").write_text(
+        json.dumps(
+            {
+                "format": "giftledger-owner-overview-v1",
+                "project": project,
+                "instance": site_id,
+                "sampled_at": datetime.now(UTC).isoformat(),
+            }
+        )
+    )
     legacy = secrets.token_hex(32)
     (root / "owner.sha256").write_text(hashlib.sha256(legacy.encode()).hexdigest() + "\n")
     status = {
@@ -746,10 +756,17 @@ def test_key_binding_is_owner_only_current_site_observation(site):
     instance = site.store.binding[1]
     recipient = "age1" + "q" * 58
     observed = dict(
-        format="giftledger-owner-overview-v1", project=site.project, instance=instance,
+        format="giftledger-owner-overview-v1",
+        project=site.project,
+        instance=instance,
         sampled_at=datetime.now(UTC).isoformat(),
-        backup_key=dict(state="registered", recipient=recipient, filename="旧钥匙.txt",
-                        first={"state": "verified"}, current_key_backup={"state": "none"}),
+        backup_key=dict(
+            state="registered",
+            recipient=recipient,
+            filename="旧钥匙.txt",
+            first={"state": "verified"},
+            current_key_backup={"state": "none"},
+        ),
     )
     with site.client() as client:
         route = BASE + "/key-enrollment/binding"
@@ -759,7 +776,11 @@ def test_key_binding_is_owner_only_current_site_observation(site):
         response = client.get(route, headers=headers(token))
         assert response.headers["cache-control"] == "no-store"
         bound = response.json()
-        assert (bound["state"], bound["recipient"], bound["filename"]) == ("registered", recipient, "旧钥匙.txt")
+        assert (bound["state"], bound["recipient"], bound["filename"]) == (
+            "registered",
+            recipient,
+            "旧钥匙.txt",
+        )
         assert bound["first"] == {"state": "verified"}
         assert bound["current_key_backup"] == {"state": "none"}
         observed["backup_key"]["filename"] = "../another-file"

@@ -51,6 +51,19 @@ test("manual backup uses one operation per attempt and keeps pending tasks read-
   const progress = selector => find("#result").child.querySelector(selector).textContent;
 
   assert.equal(start.disabled, false);
+  runInContext('showAvailability({state:"stale", sampled_at:"2026-01-01T00:00:00Z"})', ctx);
+  assert.equal(find("#maintenance-warning").hidden, false);
+  assert.match(find("#maintenance-reason").textContent, /过期/);
+  assert.match(find("#maintenance-advice").textContent, /上次采样/);
+  assert.equal(find("#restore-confirm").inert, true);
+  assert.equal(find("#key-confirm").inert, true);
+  assert.equal(start.disabled, true);
+  assert.equal(check.disabled, false);
+  await submit();
+  assert.equal(posts.length, 0);
+  runInContext('showAvailability({state:"ready"})', ctx);
+  assert.equal(find("#restore-confirm").inert, false);
+  assert.equal(find("#maintenance-warning").hidden, true);
   await Promise.all([submit(), submit()]);
   assert.equal(posts.length, 1);
   assert.equal(start.disabled, true);
@@ -60,6 +73,12 @@ test("manual backup uses one operation per attempt and keeps pending tasks read-
   assert.equal(progress("strong"), "备份已提交，无需重复点击。");
   assert.equal(progress("[data-project]"), state.project);
   assert.equal(progress("[data-operation]"), posts[0].operation_id);
+  runInContext('showAvailability({state:"offline", backup_state:"queued"})', ctx);
+  await status();
+  assert.match(find("#maintenance-reason").textContent, /停止/);
+  assert.match(progress("strong"), /尚未开始/);
+  assert.equal(progress("[data-operation]"), posts[0].operation_id);
+  runInContext('showAvailability({state:"ready"})', ctx);
 
   state.state = "running";
   await status();
@@ -74,6 +93,16 @@ test("manual backup uses one operation per attempt and keeps pending tasks read-
   assert.equal(posts.length, 1);
 
   offline = false;
+  state.state = "failed";
+  state.code = "dsm_api_registration_missing";
+  await status();
+  assert.match(find("#result").textContent, /群晖 API 缺少容器登记/);
+  assert.match(find("#result").textContent, /Container Manager/);
+  assert.equal(start.disabled, false);
+  assert.match(runInContext('serviceControlIssue("dsm_web_registration_sync_failed")', ctx), /Web 容器登记同步失败/);
+  assert.match(runInContext('serviceControlIssue("container_manager_identity_outdated")', ctx), /编号与现有容器不符/);
+  assert.match(runInContext('serviceControlIssue("ubuntu_docker_not_trusted")', ctx), /Ubuntu/);
+  delete state.code;
   state.state = "needs_review";
   await status();
   assert.equal(start.disabled, true);

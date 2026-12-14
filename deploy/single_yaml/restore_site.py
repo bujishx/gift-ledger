@@ -233,6 +233,7 @@ def run_bound(bindings, docker, project, backup_id, identity_role, state, inputs
                 approval = job.run("preflight")
                 if authority:
                     authority.check_target(approval["target"])
+                    authority.check_control(profile, record["original"])
             except RecoveryError as error:
                 if error.code != "restore_worker_still_active":
                     record["stage"] = "rejected"
@@ -248,6 +249,8 @@ def run_bound(bindings, docker, project, backup_id, identity_role, state, inputs
                     require(all(now[r]["running"] == record["original"][r]["running"] for r in ops.SERVICES),
                             "restore_original_service_state_changed")
                 job.run("preflight" if check_only else "check-target")
+                if authority:
+                    authority.check_control(profile, record["original"])
             except RecoveryError as error:
                 if authority and error.code != "restore_worker_still_active":
                     # No stop or SQL has been requested. A changed target invalidates this approval.

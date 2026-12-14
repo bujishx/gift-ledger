@@ -232,20 +232,40 @@ def enroll(compose, env, work):
                 p.wait(timeout=10)
 
 
+def runner_yaml(yaml, env):
+    """Fill only the disposable runner's four quoted settings, leaving examples intact."""
+    if "\nx-settings:\n" not in yaml:
+        # Earlier releases read these values from the Compose environment.
+        return yaml
+    fields = {
+        "site_name": ("name", env["COMPOSE_PROJECT_NAME"]),
+        "site_ip": ("ip", env["GIFTLEDGER_SITE_IP"]),
+        "site_port": ("port", env["GIFTLEDGER_HTTPS_PORT"]),
+        "site_url": ("url", env["GIFTLEDGER_REVERSE_PROXY_ORIGIN"]),
+    }
+    for field, (anchor, value) in fields.items():
+        pattern = rf'^(  {field}: +&{anchor} +)"[^"\n]*"$'
+        yaml, count = re.subn(pattern, lambda m: m[1] + json.dumps(value), yaml, flags=re.MULTILINE)
+        if count != 1:
+            raise ValueError(f"Missing or ambiguous runner setting: {field}")
+    return yaml
+
+
 def smoke(yaml, pull):
     with tempfile.TemporaryDirectory(prefix="giftledger-ci-") as temp:
         work = Path(temp)
         station = work / "site"
         station.mkdir()
         config = station / "docker-compose.yml"
-        config.write_text(yaml)
         name = "giftledger-ci-" + secrets.token_hex(5)
         env = dict(
             os.environ,
             COMPOSE_PROJECT_NAME=name,
             GIFTLEDGER_SITE_IP="127.0.0.1",
             GIFTLEDGER_HTTPS_PORT="16443",
+            GIFTLEDGER_REVERSE_PROXY_ORIGIN="",
         )
+        config.write_text(runner_yaml(yaml, env))
         cmd = [
             "docker",
             "compose",

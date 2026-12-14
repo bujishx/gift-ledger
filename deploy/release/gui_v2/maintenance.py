@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
-from zipfile import ZIP_STORED, ZipFile, ZipInfo
+from zipfile import ZIP_STORED, ZipFile
 
 UTC = timezone.utc
 
@@ -1489,6 +1489,7 @@ def source_metadata(context):
 
 
 def backup(request, context, engine, work):
+    from app.services.archive_time import write_file, zip_entry
     from app.services.database_backup import (
         FORMAT_NAME,
         FORMAT_VERSION,
@@ -1577,12 +1578,11 @@ def backup(request, context, engine, work):
             "application_version": "1.5.0",
         }
         archive_path = work / "complete.glgui"
-        with ZipFile(archive_path, "x", compression=ZIP_STORED, strict_timestamps=False) as archive:
+        with ZipFile(archive_path, "x", compression=ZIP_STORED) as archive:
             os.chmod(archive_path, 0o600)
             for name, path in files.items():
-                archive.write(path, name)
-            entry = ZipInfo("manifest.json")
-            entry.create_system, entry.external_attr = 3, 0o100600 << 16
+                write_file(archive, path, name, envelope["created_at"])
+            entry = zip_entry("manifest.json", envelope["created_at"])
             archive.writestr(entry, json_bytes(envelope))
         verify_archive(archive_path, work, context)
         encrypted = work / "complete.glgui.age"

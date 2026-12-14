@@ -2,6 +2,7 @@
 !backend/
 !backend/app/
 !backend/app/services/
+!backend/app/services/archive_time.py
 !backend/app/services/maintenance_enrollment_protocol.py
 !backend/app/services/maintenance_restore_protocol.py
 !deploy/
@@ -33,6 +34,8 @@
 !deploy/single_yaml/build_dsm_backup.py
 !deploy/single_yaml/build_maintenance_install.py
 !deploy/single_yaml/maintenance_install.py
+!deploy/single_yaml/dsm_maintenance.py
+!deploy/single_yaml/ubuntu_maintenance.py
 !deploy/single_yaml/maintenance_host.py
 !deploy/single_yaml/ubuntu_certificate_timer.py
 !deploy/single_yaml/maintenance_enrollment.py

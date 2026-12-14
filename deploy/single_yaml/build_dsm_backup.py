@@ -1,6 +1,7 @@
 """Build the deterministic, standard-library-only DSM host backup zip application."""
 import argparse
 from pathlib import Path
+import sys
 import zipfile
 
 REPO = Path(__file__).resolve().parents[2]
@@ -15,8 +16,15 @@ EVENT_FILES = ('__init__.py', 'target.py', 'catalog.py', 'io.py', 'adapter.py', 
 
 
 def build(output):
+    services = REPO / "backend/app/services"
+    sys.path.insert(0, str(services))
+    try:
+        from archive_time import source_time, zip_entry
+    finally:
+        sys.path.pop(0)
+    instant = source_time(SITE / "build_dsm_backup.py")
     members = {name: (SITE / name).read_bytes() for name in SITE_FILES}
-    for protocol in ('maintenance_enrollment_protocol.py', 'maintenance_restore_protocol.py'):
+    for protocol in ('maintenance_enrollment_protocol.py', 'maintenance_restore_protocol.py', 'archive_time.py'):
         members[protocol] = (REPO / 'backend/app/services' / protocol).read_bytes()
     members.update({name: (CORE / name).read_bytes() for name in CORE_FILES})
     for name in EVENT_FILES:
@@ -24,9 +32,7 @@ def build(output):
     members['__main__.py'] = b'from dsm_backup import main\n\nraise SystemExit(main())\n'
     with zipfile.ZipFile(output, 'w') as archive:
         for name, content in sorted(members.items()):
-            info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
-            info.create_system = 3
-            info.external_attr = 0o100644 << 16
+            info = zip_entry(name, instant, mode=0o100644)
             archive.writestr(info, content)
 
 

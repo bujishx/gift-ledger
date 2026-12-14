@@ -227,6 +227,13 @@ def pinned_file(path, expected, maximum):
     return raw
 
 
+class MissingRegistration(ValueError):
+    """Only an absent leaf on initial open qualifies for a native CM lookup."""
+    def __init__(self, role):
+        self.code = 'dsm_' + role + '_registration_missing'
+        super().__init__(self.code)
+
+
 class Binding:
     API = API
     safe_code = staticmethod(safe_code)
@@ -245,7 +252,11 @@ class Binding:
         require(role in ('web', 'api') and self.package is not None, 'CM_registration_scope_invalid')
         path = self.package.profiles / (self.PROJECT + '-' + role + '-1.config')
         io.checked_directory(path.parent)
-        fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            io.checked_directory(path.parent)
+            raise MissingRegistration(role) from None
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(stream.fileno())
             require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1

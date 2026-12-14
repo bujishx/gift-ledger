@@ -56,16 +56,8 @@ class Helper:
 
     def __init__(self, archive, cfg, handles, key_image):
         self.archive, self.cfg = archive, cfg
-        binary = Path(owner.docker_args()[0])
-        self.dsm = str(binary) == "/var/packages/ContainerManager/target/usr/bin/docker"
-        if self.dsm:
-            pkg = archive.target.Package.discover(backup_events=True)
-            require(binary.resolve() == (pkg.target / "usr/bin/docker").resolve(), "enrollment_dsm_engine_required")
-        else:
-            require(binary == Path("/usr/bin/docker"), "enrollment_unknown_docker_binary")
-            for path in (binary.resolve(), *binary.resolve().parents):
-                meta = path.stat()
-                require(meta.st_uid == 0 and not meta.st_mode & 0o022, "enrollment_untrusted_docker_binary")
+        binary, package = archive.bound_engine(cfg)
+        self.dsm = package is not None
         self.docker = archive.ops.Docker(binary)
         self.site = archive.HostSite(self.docker, cfg["project"], cfg["station"])
         self.image = self.site.runtime_profile()["maintenance_image"]

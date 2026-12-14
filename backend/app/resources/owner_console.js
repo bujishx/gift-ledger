@@ -1,6 +1,6 @@
 "use strict";
 
-function createOwnerConsole({request, expired}) {
+function createOwnerConsole({request, expired, showAvailability}) {
   const el = id => document.getElementById(id);
   const panels = {overview: el("owner-overview"), users: el("owner-users"), tools: el("owner-tools")};
   const nav = el("owner-nav"), dialog = el("owner-about");
@@ -196,6 +196,26 @@ function createOwnerConsole({request, expired}) {
       }
     }
   }
+  let watchTimer, watching;
+  async function checkListener() {
+    if (!session || watching) return;
+    const owner = session, controller = new AbortController();
+    watching = controller;
+    const deadline = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await request(owner.token, "availability", undefined, controller.signal);
+      if (session !== owner) return;
+      if ([401,403].includes(response.status)) return expired();
+      if (!response.ok) throw Error();
+      const health = await response.json();
+      if (session === owner) showAvailability(health);
+    } catch {
+      if (session === owner) showAvailability({state:"unknown"});
+    } finally {
+      clearTimeout(deadline);
+      if (watching === controller) watching = null;
+    }
+  }
   async function overview() {
     const owner = session, version = ++overviewVersion;
     if (!owner) return;
@@ -282,6 +302,7 @@ function createOwnerConsole({request, expired}) {
     }
     window.scrollTo(0,0);
     if (to==="overview") overview();
+    if (to==="tools" || to==="overview") checkListener();
     if (to==="users") {
       loadPolicy();
       if (!users.length) loadUsers();
@@ -332,13 +353,25 @@ function createOwnerConsole({request, expired}) {
     const focus=target==="backup"?el("backup-actions"):target==="accounts"?el("account-help"):null;
     focus?.scrollIntoView({block:"center"}); focus?.querySelector("button")?.focus({preventScroll:true});
   }));
-  el("refresh-overview").addEventListener("click",overview);
+  function refresh() {
+    checkListener();
+    if (view === "overview") overview();
+  }
+  el("refresh-overview").addEventListener("click",refresh);
+  el("refresh-listener").addEventListener("click",refresh);
   el("more-users").addEventListener("click",loadUsers);
   el("usage-state").addEventListener("change", () => { el("usage-feedback").textContent = ""; resetUsers(); });
   el("usage-search").addEventListener("input",()=>{renderUsers(); if (el("usage-search").value.trim()) loadUsers();});
   return {
     setOwner(owner) {
       session = owner; ++overviewVersion; ++userVersion;
+      clearInterval(watchTimer);
+      watching?.abort();
+      watching = null;
+      showAvailability(owner ? {state:"checking"} : null);
+      if (owner) watchTimer = setInterval(() => {
+        if (!document.hidden) checkListener();
+      }, 30000);
       aboutLoad?.abort();
       if (dialog.open) dialog.close();
       users=[]; cursor=0; userBusy=false; el("usage-search").value="";

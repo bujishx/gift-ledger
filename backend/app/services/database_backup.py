@@ -31,10 +31,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import URL, make_url
+
+from app.services.archive_time import write_file, zip_entry
 
 # ---------------------------------------------------------------- 固定包格式常量
 
@@ -436,14 +438,9 @@ def build_admin_backup_package(
     manifest: dict,
     gzip_sql_path: Path,
 ) -> bytes:
-    manifest_bytes = json.dumps(
-        manifest, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
     buffer = io.BytesIO()
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
-        archive.writestr(_zip_info(MANIFEST_FILENAME), manifest_bytes)
-        # SQL 已经是 gzip，用 STORED 避免二次压缩。
-        archive.write(gzip_sql_path, arcname=SQL_GZ_FILENAME, compress_type=ZIP_STORED)
+        _write_entries(archive, manifest, gzip_sql_path)
     return buffer.getvalue()
 
 
@@ -455,28 +452,30 @@ def write_admin_backup_package(
 ) -> None:
     """把备份包直接写入磁盘，避免整库备份在内存中形成第二份完整副本。"""
 
-    manifest_bytes = json.dumps(
-        manifest, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
+    created = False
     try:
         fd = os.open(output_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        os.close(fd)
-        with ZipFile(output_path, "w", compression=ZIP_DEFLATED) as archive:
-            archive.writestr(_zip_info(MANIFEST_FILENAME), manifest_bytes)
-            archive.write(gzip_sql_path, arcname=SQL_GZ_FILENAME, compress_type=ZIP_STORED)
-        os.chmod(output_path, 0o600)
-    except (OSError, ValueError, BadZipFile):
-        _unlink_quietly(output_path)
+        created = True
+        with (
+            os.fdopen(fd, "wb") as output,
+            ZipFile(output, "w", compression=ZIP_DEFLATED) as archive,
+        ):
+            _write_entries(archive, manifest, gzip_sql_path)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, BadZipFile):
+        if created:
+            _unlink_quietly(output_path)
         raise DatabaseBackupError(ERROR_WRITE_FAILED, "无法写入备份文件") from None
 
 
-def _zip_info(filename: str) -> ZipInfo:
-    info = ZipInfo(filename)
-    info.compress_type = ZIP_DEFLATED
-    info.create_system = 3
-    info.external_attr = 0o600 << 16
-    info.date_time = (1980, 1, 1, 0, 0, 0)
-    return info
+def _write_entries(archive: ZipFile, manifest: dict, gzip_sql_path: Path) -> None:
+    created = manifest["created_at"]
+    entry = zip_entry(MANIFEST_FILENAME, created, mode=0o600, compression=ZIP_DEFLATED)
+    archive.writestr(
+        entry,
+        json.dumps(manifest, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(),
+    )
+    # SQL 已经是 gzip，按原样流式写入。
+    write_file(archive, gzip_sql_path, SQL_GZ_FILENAME, created)
 
 
 # ---------------------------------------------------------------- 包解析

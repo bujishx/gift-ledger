@@ -478,6 +478,8 @@ def backup_binding(cfg, expected_station, key_image=None, engine_session=None, r
         require(profile["maintenance_image"] == key_image, "approved_backup_image_mismatch")
         archive.site.check_web_endpoint(docker, profile["containers"]["web"]["id"], ip,
                                         host.settings["GIFTLEDGER_HTTPS_PORT"], "backup_site_port_mismatch")
+        if not recover:
+            archive.check_service_control(host, profile, None)
         run = partial(archive.site.run_backup, host, profile, docker, archive.site.Worker, **options)
     else:
         run = partial(archive.run, cfg["project"], cfg["station"], expected_instance=cfg["instance"], **options)
@@ -563,7 +565,9 @@ def consume(state, config, handles, operation, expected_station, key_image=None)
         preflight_capacity = (getattr(exc, "preflight_only", False) is True and code in {
             "backup_private_workspace_too_small", "backup_destination_space_low",
             "maintenance_memory_headroom_low", "maintenance_memory_unavailable"})
-        stage = "needs_review" if (started and not preflight_capacity) or code == "previous_backup_requires_review" else "failed"
+        control_refused = getattr(exc, "control_preflight_only", False) is True
+        stage = ("needs_review" if (started and not preflight_capacity and not control_refused)
+                 or code == "previous_backup_requires_review" else "failed")
         value = result(config, operation, stage, code)
     save(state, handles, value)
     return value
@@ -667,6 +671,9 @@ def review_backup(state, cfg, handles, operation, key_image):
 
 def publish_download(directory, bundle, manifest, store):
     """Publish the last verified five-file bundle atomically to the read-only status mount."""
+    # archive_module already checked and loaded the pinned dsm-backup.pyz.
+    from archive_time import zip_entry
+
     backup_id = manifest["backup_operation_id"]
     hashes = dict(manifest["files"])
     require(set(hashes) == {"backup-" + backup_id + ".glgui.age", "backup.json", "verify.json"},
@@ -698,7 +705,11 @@ def publish_download(directory, bundle, manifest, store):
                 with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED) as package:
                     for name, f in files.items():
                         digest = hashlib.sha256()
-                        with package.open(name, "w", force_zip64=True) as member:
+                        try:
+                            entry = zip_entry(name, manifest["completed_at"])
+                        except (ValueError, OverflowError, KeyError) as exc:
+                            raise HostError("invalid_download_time") from exc
+                        with package.open(entry, "w", force_zip64=True) as member:
                             for block in iter(lambda: f.read(1024 * 1024), b""):
                                 digest.update(block)
                                 member.write(block)
@@ -1082,6 +1093,23 @@ def sample_owner_site(cfg, root):
     return data
 
 
+def worker_state(handles, cfg, state):
+    publish(handles["status"], "worker.json", encoded({
+        "project": cfg["project"], "instance": cfg["instance"], "state": state,
+        "observed_at": datetime.now(timezone.utc).isoformat()}))
+
+
+@contextlib.contextmanager
+def listening(cfg, report):
+    with ipc_handles(cfg) as handles:
+        try:
+            yield handles
+        finally:
+            if report:
+                with contextlib.suppress(OSError):
+                    worker_state(handles, cfg, "offline")
+
+
 def serve(state, wait, once, expected_station=None, key_enrollment=False, key_image=None, web_restore=False,
           *, persistent=False, stopping=None):
     cfg = read_config(state)
@@ -1097,7 +1125,7 @@ def serve(state, wait, once, expected_station=None, key_enrollment=False, key_im
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise HostError("host_worker_busy") from exc
-        with ipc_handles(cfg) as handles:
+        with listening(cfg, persistent and key_enrollment) as handles:
             latest = json.loads((state / "result.json").read_text(encoding="utf-8"))
             if latest["state"] == "running":
                 latest = result(cfg, latest["operation_id"], "needs_review", "host_worker_interrupted")
@@ -1142,6 +1170,7 @@ def serve(state, wait, once, expected_station=None, key_enrollment=False, key_im
                     try:
                         settings = backup_alert_settings(state)
                         publish(handles["status"], "overview.json", encoded(owner_snapshot(dict(cfg, backup_alert_days=settings["days"]))))
+                        worker_state(handles, cfg, "ready")
                     except (HostError, OSError, ValueError, TypeError, KeyError, OverflowError):
                         pass
                     next_sample = time.monotonic() + 120

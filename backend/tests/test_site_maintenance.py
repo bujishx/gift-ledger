@@ -96,9 +96,14 @@ def test_owner_navigation_preserves_the_maintenance_controls(site):
     controls.feed(client.get(BASE + "/page").text)
     assert len(set(controls.ids)) == len(controls.ids)
     assert controls.views == {"overview", "users", "tools", "about"}
-    tools = ["key-enrollment", "lifecycle-panel", "backup-actions", "account-shortcut",
-             "site-restore", "signed-in-security", "certificate-help"]
+    tools = ["key-enrollment", "lifecycle-panel", "backup-actions", "backup-check",
+             "site-restore", "signed-in-security", "account-shortcut", "certificate-help"]
     assert [i for i in controls.ids if i in tools] == tools
+    assert controls.tags["backup-check"] == "section"
+    for item in ("check-files", "check-key"):
+        assert controls.tags[item] == "input"
+    for item in ("check-open", "check-run", "check-close"):
+        assert controls.tags[item] == "button"
     assert controls.tags["signed-in-security"] == "section"
     assert controls.tags["owner-security"] == "details"
     assert controls.tags["lifecycle-download"] == "a"

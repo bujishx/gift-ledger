@@ -234,6 +234,32 @@ def publish_public(identity, name, content):
         publish_file(DATA / name, content, limit, 0o644, scratch)
 
 
+def document_notice(identity):
+    """Describe host files only after prepare has published the whole set."""
+    # A previous refresh may have cached a path on a different host. Only
+    # use this prepare run's settings. /station is a container-only path.
+    directory = owner_guide.host_path(os.environ.get("GIFTLEDGER_PROJECT_DIR"))
+    selected = os.environ.get("GIFTLEDGER_SITE_DIR") or "."
+    station = owner_guide.station_path(directory, selected)
+    if station is not None:
+        location = str(station / "data")
+    elif selected in (".", "./"):
+        location = "项目目录下的 data/（默认与 docker-compose.yml 同级）"
+    else:
+        location = "自定义站点目录下的 data/（实际路径查安装说明）"
+    prefix = identity["project"], identity["instance_id"]
+    notes = owner_guide.public_name(*prefix, owner_guide.FILENAME)
+    address = owner_guide.public_name(*prefix, ADDRESS)
+    certificate = (owner_guide.public_name(*prefix, ROOT_CERTIFICATE)
+                   if "profile" in identity["tls"] else LEGACY_CERTIFICATE)
+    return (f"站主资料已生成，请在服务器上打开 {location}。\n"
+            f"  先读说明  {notes}\n"
+            f"  网站地址  {address}\n"
+            f"  网站证书  {certificate}\n"
+            f"  离线指南  {owner_guide.GUIDES}/\n"
+            "请按需取用，勿整目录下载或分享 data/。")
+
+
 def guide_names(project, instance):
     return {"安装前检查端口与网络.txt", owner_guide.public_name(project, instance, "如何彻底删除本站.txt")}
 
@@ -405,6 +431,7 @@ def run():
         publish_public(identity, ADDRESS, (url + "/\n").encode())
         publish_guide(project, url, identity)
         print(f"往来有礼网站地址：{url}/", flush=True)
+        print(document_notice(identity), flush=True)
         return 0
     if sys.argv[1:] == ["initialize"]:
         from initialize_volumes import run

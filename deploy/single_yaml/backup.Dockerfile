@@ -2,7 +2,8 @@ ARG CLIENTS=gift-ledger-ops-panel:0.4.0-d17-independent-20261107
 ARG BASE=giftledger-candidate/installer:1.5.0-stage2-r1
 FROM ${CLIENTS} AS clients
 FROM ${BASE} AS dsm-host-tool
-COPY backend/app/services/maintenance_enrollment_protocol.py backend/app/services/maintenance_restore_protocol.py /tmp/dsm-build/backend/app/services/
+ARG GIFTLEDGER_SOURCE_EPOCH
+COPY backend/app/services/archive_time.py backend/app/services/maintenance_enrollment_protocol.py backend/app/services/maintenance_restore_protocol.py /tmp/dsm-build/backend/app/services/
 COPY deploy/single_yaml/ /tmp/dsm-build/deploy/single_yaml/
 COPY deploy/release/backup_ops/ /tmp/dsm-build/deploy/release/backup_ops/
 RUN /opt/venv/bin/python3.12 -I /tmp/dsm-build/deploy/single_yaml/build_dsm_backup.py /tmp/dsm-backup.pyz \

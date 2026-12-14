@@ -152,6 +152,50 @@ class RestoreHost(unittest.TestCase):
         self.resume.assert_called_once()
         self.auth.release_key.assert_called_once()
 
+    def test_missing_dsm_registration_rejected_before_preview_and_temporary_key_removed(self):
+        self.auth.package = Mock()
+        self.auth.host.docker.call.return_value = json.dumps("test-engine")
+        self.job.run.return_value = {"target": self.target}
+        missing = engine.dsm_backup.target.MissingRegistration("api")
+        with patch.object(engine.dsm_backup.EventBinding, "checked_registration", side_effect=[{"enabled": True}, missing, missing]), \
+                patch.object(engine.dsm_backup.EventBinding, "validate_package"), \
+                patch.object(engine.dsm_backup.EventBinding, "sync_missing", side_effect=missing) as sync, \
+                self.assertRaisesRegex(RecoveryError, "dsm_api_registration_missing"):
+            self.action(check_only=True)
+        sync.assert_called_once_with("api")
+        self.assertEqual(self.action(status=True)["stage"], "rejected")
+        self.auth.release_key.assert_called_once()
+        self.stop.assert_not_called()
+        self.resume.assert_not_called()
+        self.assertFalse((self.state / "dsm-events").exists())
+
+    def test_dsm_rechecks_before_confirm_and_status_is_passive(self):
+        self.auth.package = Mock()
+        self.auth.host.docker.call.return_value = json.dumps("test-engine")
+        with patch.object(engine.dsm_backup.EventBinding, "checked_registration", return_value={"enabled": True}) as read, \
+                patch.object(engine.dsm_backup.EventBinding, "sync_missing") as sync:
+            op = self.eligible()
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(self.action(status=True)["stage"], "eligible")
+            self.assertEqual(read.call_count, 2)
+            read.side_effect = ValueError("container_manager_identity_outdated")
+            with self.assertRaisesRegex(RecoveryError, "container_manager_identity_outdated"):
+                self.action(operation=op)
+            self.assertEqual(self.action(status=True)["stage"], "rejected")
+            sync.assert_not_called()
+        self.stop.assert_not_called()
+        self.auth.release_key.assert_called_once()
+
+    def test_ubuntu_does_not_touch_dsm_and_refuses_service_change(self):
+        with patch.object(engine.dsm_backup, "EventBinding", side_effect=AssertionError):
+            op = self.eligible()
+            self.auth.host.services.return_value = dict(self.original, api=dict(self.original["api"], running=False))
+            with self.assertRaisesRegex(RecoveryError, "restore_original_service_state_changed"):
+                self.action(operation=op)
+            self.assertEqual(self.action(status=True)["stage"], "rejected")
+            self.stop.assert_not_called()
+            self.auth.release_key.assert_called_once()
+
     def test_temporary_volume_requires_both_roles_project_and_this_web_operation(self):
         del self.auth.release_key
         name = "qa_restore_identity"

@@ -55,6 +55,32 @@ class SiteDocuments(unittest.TestCase):
         with patch.object(sys, "argv", ["backup_site.py", "rollback-public-files"]):
             backup_site.main()
 
+    def test_prepare_notice_uses_public_names_and_current_host_paths(self):
+        self.publish()
+        for directory, selected, expected in (
+            ("", ".", "项目目录下的 data/"),
+            ("/srv/example", ".", "/srv/example/data"),
+            ("", "/srv/家庭 账本", "/srv/家庭 账本/data"),
+            ("", "../alternative", "自定义站点目录下的 data/"),
+            ("", "/srv/invalid\nvalue", "自定义站点目录下的 data/"),
+        ):
+            with self.subTest(selected=selected), patch.dict(os.environ, {
+                "GIFTLEDGER_PROJECT_DIR": directory, "GIFTLEDGER_SITE_DIR": selected,
+            }):
+                notice = site.document_notice(self.identity)
+                self.assertIn(expected, notice)
+                self.assertNotIn("/station/data", notice)
+                self.assertNotIn("invalid", notice)
+                self.assertNotIn(self.instance, notice)
+                for base in (site.ADDRESS, owner_guide.FILENAME, site.ROOT_CERTIFICATE):
+                    path = self.named(base)
+                    self.assertTrue(path.is_file())
+                    self.assertIn(path.name, notice)
+                self.assertIn(owner_guide.GUIDES + "/", notice)
+        legacy = site.document_notice(dict(self.identity, tls={}))
+        self.assertIn(site.LEGACY_CERTIFICATE, legacy)
+        self.assertNotIn(site.ROOT_CERTIFICATE, legacy)
+
     def test_fresh_files_and_real_rollback_entry_are_repeatable(self):
         self.publish()
         names = set(site.ROLES) | {owner_guide.GUIDES}

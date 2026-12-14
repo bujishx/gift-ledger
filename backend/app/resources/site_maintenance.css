@@ -1,4 +1,16 @@
 /* Typography, surfaces, fields and focus styles come from the site's own stylesheet. */
+#maintenance-warning {
+  padding: 16px 18px;
+  margin: 12px 0 18px;
+  border: 1px solid #c48832;
+  border-inline-start-width: 4px;
+  border-radius: 12px;
+  background: rgba(211, 151, 49, .09);
+  line-height: 1.6;
+}
+#maintenance-warning p { margin: 6px 0 12px; }
+.maintenance-page button[inert] { opacity: .55; }
+
 .maintenance-page .maintenance-help {
   margin: 0;
   line-height: 1.65;
@@ -221,4 +233,39 @@ html[data-theme="dark"] .backup-progress strong { color: var(--ui-primary); }
   color: var(--ui-muted);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+/* The local check shares the backup row, even when the host worker is offline. */
+#backup-check .key-status-heading { gap: 6px; flex-wrap: wrap; }
+#check-open { margin-top: auto; }
+#check-body { display: grid; gap: 10px; }
+#backup-check svg {
+  width: 20px; height: 20px; fill: none; stroke: currentColor;
+  stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7;
+}
+.check-badge, .check-pick > svg { color: var(--ui-primary); background: var(--ui-primary-soft); }
+.check-badge {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px;
+  border-radius: 18px; font-size: 12px; font-weight: 600;
+}
+#backup-check .check-badge svg { width: 14px; height: 14px; }
+.check-pick {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px;
+  align-items: center; padding: 9px 12px; border: 1px solid var(--ui-border);
+  border-radius: 12px; font-size: 14px; line-height: 1.5;
+}
+#backup-check .check-pick svg { box-sizing: content-box; padding: 7px; border-radius: 10px; }
+.check-pick span { display: block; color: var(--ui-muted); font-size: 13px; overflow-wrap: anywhere; }
+.check-pick [data-selected] {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+#backup-check .check-pick button { min-width: 58px; color: var(--ui-primary); }
+#check-status { font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+#check-status.check-error { color: var(--ui-expense); }
+#check-status dl > div { padding: 6px 0; }
+#check-id { font: 13px/1.5 ui-monospace, monospace; }
+@media (max-width: 380px), (min-width: 701px) and (max-width: 835px) {
+  .check-pick { gap: 7px; padding: 8px; }
+  #backup-check .check-pick svg { padding: 4px; }
+  #check-title { font-size: 17px; }
 }

@@ -25,6 +25,8 @@ from urllib.parse import urlsplit
 
 import maintenance_host as host
 import owner_login_code as owner
+import dsm_maintenance as dsm
+import ubuntu_maintenance as ubuntu
 
 BASE = Path("/root/.giftledger-maintenance")
 PYTHON = "/usr/bin/python3"
@@ -126,6 +128,11 @@ def read_package(package):
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         allowed = set(MEMBERS) | {"__main__.py", "maintenance_install.py"}
         items = z.infolist()
+        # Previously installed archives predate the DSM recovery module.
+        if "dsm_maintenance.py" in z.namelist():
+            allowed.add("dsm_maintenance.py")
+        if "ubuntu_maintenance.py" in z.namelist():
+            allowed.add("ubuntu_maintenance.py")
         need(len(items) == len(allowed) and {i.filename for i in items} == allowed
              and sum(i.file_size for i in items) < MAX_BYTES, "install_archive_layout_invalid")
         return data, {n: z.read(n) for n in MEMBERS}
@@ -242,6 +249,40 @@ def replace_owned(path, before, after, mode):
         host.atomic_file(path, after, mode)
 
 
+def require_idle(root, record):
+    station_state = Path(record["station"]) / ".giftledger-backup-state"
+    stable = {"idle", "succeeded", "failed", "cancelled", "expired"}
+    need(all(r.get("state") in stable for r in outcomes(root).values()), "finish_site_tasks_before_upgrade")
+    for name, final in (("certificate.json", {"completed", "rolled-back"}),
+                        ("restore.json", {"completed", "rejected", "preflight"})):
+        p = station_state / name
+        need(not p.exists() or json.loads(verified_bytes(p,0o600))["stage"] in final, "finish_site_tasks_before_upgrade")
+    runs = station_state / "runs"
+    for p in runs.iterdir() if runs.exists() else ():
+        need(host.HEX_ID.fullmatch(p.name), "foreign_site_run")
+        row = json.loads(verified_bytes(p / "run.json", 0o600))
+        need((row["project"], row["instance_id"], row["session_id"]) ==
+             (record["project"], record["instance"], p.name), "foreign_site_run")
+        need(row["stage"] in ("finished","preflight-failed") and not row.get("private_cleanup_pending"),
+             "finish_site_tasks_before_upgrade")
+    change = station_state / "key-change.json"
+    if change.exists():
+        row = json.loads(verified_bytes(change, 0o600))
+        need((row["project"], row["instance"]) == (record["project"], record["instance"]), "foreign_site_run")
+        if row["stage"] == "testing":
+            trial = row.get("trial", row["operation"])
+            need(host.HEX_ID.fullmatch(trial), "foreign_site_run")
+            trial_file = runs / trial / "run.json"
+            if trial_file.exists():
+                failed = json.loads(verified_bytes(trial_file, 0o600))
+                need((failed["project"], failed["instance_id"], failed["session_id"]) ==
+                     (record["project"], record["instance"], trial) and failed["stage"] == "preflight-failed"
+                     and not failed.get("worker_id") and not failed.get("bundle_id"),
+                     "finish_site_tasks_before_upgrade")
+        else:
+            need(row["stage"] in ("prepared", "completed", "cancelled"), "finish_site_tasks_before_upgrade")
+
+
 def upgrade_installed(root, previous, record, data, members):
     """Resume a same-instance update from the root-owned original release archive."""
     pinned = ("project", "instance", "origin", "station", "station_inode", "platform")
@@ -276,36 +317,7 @@ def upgrade_installed(root, previous, record, data, members):
              and not any("acl" in item.lower() for item in os.listxattr(fd)), "untrusted_engine_state")
     with owner.directory(station_state) as engine:
         private_engine_dir(engine)
-    def idle():
-        stable = {"idle", "succeeded", "failed", "cancelled", "expired"}
-        need(all(r.get("state") in stable for r in outcomes(root).values()), "finish_site_tasks_before_upgrade")
-        for name, final in (("certificate.json", {"completed", "rolled-back"}),
-                            ("restore.json", {"completed", "rejected", "preflight"})):
-            p = station_state / name
-            need(not p.exists() or json.loads(verified_bytes(p,0o600))["stage"] in final, "finish_site_tasks_before_upgrade")
-        runs = station_state / "runs"
-        for p in runs.iterdir() if runs.exists() else ():
-            need(host.HEX_ID.fullmatch(p.name), "foreign_site_run")
-            row = json.loads(verified_bytes(p / "run.json", 0o600))
-            need(row["stage"] in ("finished","preflight-failed") and not row.get("private_cleanup_pending"),
-                 "finish_site_tasks_before_upgrade")
-        change = station_state / "key-change.json"
-        if change.exists():
-            row = json.loads(verified_bytes(change, 0o600))
-            need((row["project"], row["instance"]) == (record["project"], record["instance"]), "foreign_site_run")
-            if row["stage"] == "testing":
-                trial = row.get("trial", row["operation"])
-                need(host.HEX_ID.fullmatch(trial), "foreign_site_run")
-                trial_file = runs / trial / "run.json"
-                if trial_file.exists():
-                    failed = json.loads(verified_bytes(trial_file, 0o600))
-                    need((failed["project"], failed["instance_id"], failed["session_id"]) ==
-                         (record["project"], record["instance"], trial) and failed["stage"] == "preflight-failed"
-                         and not failed.get("worker_id") and not failed.get("bundle_id"),
-                         "finish_site_tasks_before_upgrade")
-            else:
-                need(row["stage"] in ("prepared", "completed", "cancelled"), "finish_site_tasks_before_upgrade")
-    idle()
+    require_idle(root, record)
     for name, expected in {ARCHIVE:original, **older}.items():
         need(verified_bytes(root/name,0o400) in (expected, (data if name == ARCHIVE else members[name])),
              "modified_existing_site_tool")
@@ -330,26 +342,36 @@ def upgrade_installed(root, previous, record, data, members):
         worker_lock = stack.enter_context((state / "worker.lock").open("rb"))
         fcntl.flock(worker_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(engine_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        idle()
+        require_idle(root, record)
         for name, new_content in members.items():
             replace_owned(root/name, older[name], new_content, 0o400)
         replace_owned(root/ARCHIVE, original, data, 0o400)
         binding["sha256"] = record["archive_sha256"]
         host.atomic_file(state / "binding.json", host.encoded(binding), 0o600)
         if record["platform"] == "ubuntu":
-            # These two exact release units pin the image. Preserve all other units and reject custom edits.
             current = unit_files(root, record)
+            old = {k: v.replace(record["image"].encode("ascii"), previous["image"].encode("ascii"))
+                   for k, v in current.items()}
+            if root.parent == dsm.UBUNTU_HOME:
+                api = sys.modules[__name__]
+                ubuntu.install_rescue(api, root, record)
+                current = ubuntu.protected_units(api, record, current)
+                old = ubuntu.protected_units(api, previous, old)
             for name, expected in current.items():
-                old = expected.replace(record["image"].encode("ascii"), previous["image"].encode("ascii"))
-                replace_owned(UNIT_DIR/name, old, expected, 0o644)
+                replace_owned(UNIT_DIR/name, old[name], expected, 0o644)
         host.atomic_file(root/"installation.json", host.encoded(record), 0o600)
 
 
-def install(root, args, package):
+def prepare_install(args, package):
     data, members = read_package(package)
     record = discover(args.project, args.instance, args.origin, host.absolute(args.station), data)
-    digest = hashlib.sha256(members["dsm-backup.pyz"]).hexdigest()
-    record["archive_sha256"] = digest
+    record["archive_sha256"] = hashlib.sha256(members["dsm-backup.pyz"]).hexdigest()
+    return record, data, members
+
+
+def install(root, args, package, prepared=None, *, launch=True):
+    record, data, members = prepared or prepare_install(args, package)
+    digest = record["archive_sha256"]
     first = root / "installation.json"
     if first.exists():
         previous = read_record(root)
@@ -372,7 +394,11 @@ def install(root, args, package):
     site = archive.HostSite(archive.ops.Docker(binary), args.project, record["station"])
     profile = site.runtime_profile()
     need(site.coordinator["image"] == record["image"] == profile["maintenance_image"], "prepare_image_changed")
+    archive.check_service_control(site, dict(profile, instance_id=record["instance"]),
+                                  pkg if record["platform"] == "dsm" else None)
     state = root / "state"
+    if getattr(args, "action", "install") == "rebind":
+        dsm.rebind(sys.modules[__name__], root, record)
     if (state / "binding.json").exists():
         bound = host.read_config(state)
         need(all(bound[k] == v for k, v in dict(cfg, project=args.project, instance=args.instance,
@@ -409,7 +435,10 @@ def install(root, args, package):
     host.refresh_release_tags(state, bound, record["image"])
     if record["platform"] == "ubuntu":
         units(root, record)
-    return start(root, record)
+    if record["platform"] == "dsm" or root.parent == dsm.UBUNTU_HOME:
+        dsm.link_tools(sys.modules[__name__], root)
+    if launch:
+        return start(root, record)
 
 
 def service(project):
@@ -447,8 +476,7 @@ def units(root, record):
     files = unit_files(root, record)
     files.update(backup_alert_units(root, p))
     host.trusted_chain(UNIT_DIR)
-    for name, data in files.items():
-        same_file(UNIT_DIR / name, data, 0o644)
+    files = ubuntu.write_units(sys.modules[__name__], root, record, files)
     command([SYSTEMCTL, "daemon-reload"])
     for name in files:
         loaded = command([SYSTEMCTL, "show", "--property=FragmentPath", "--value", name], text=True)
@@ -456,6 +484,7 @@ def units(root, record):
         need(loaded == str(UNIT_DIR / name) and not dropins, "systemd_unit_definition_changed")
     command([SYSTEMCTL, "enable", "--now", cert+".timer"])
     command([SYSTEMCTL, "enable", "--now", "giftledger-backup-alert-" + p + ".timer"])
+    command([SYSTEMCTL, "enable", "--now", ubuntu.watch_name(p) + ".timer"])
     command([SYSTEMCTL, "enable", service(p)])
 
 
@@ -526,6 +555,7 @@ def start(root, record):
     else:
         if not worker_pids(worker_args(root, record)):
             dsm_ready(record)
+            dsm.before_start(sys.modules[__name__], root, record)
             logfile = root / "worker.log"
             if logfile.exists() and logfile.stat().st_size > 65536:
                 os.replace(str(logfile), str(root / "worker.previous.log"))
@@ -564,11 +594,25 @@ def site_command(root, action, operation=None):
 def status(root, record):
     info = outcomes(root)
     active = accepting(root, record)
+    paused = False
     for role, row in info.items():
         op = row.get("operation_id")
-        if row.get("state") == "needs_review" and isinstance(op, str) and host.HEX_ID.fullmatch(op):
+        state = row.get("state")
+        interrupted = not active and (role, state) in {("backup", "running"), ("restore", "applying")}
+        if (state == "needs_review" or interrupted) and isinstance(op, str) and host.HEX_ID.fullmatch(op):
             row["review_command"] = site_command(root, "review-" + role, op)
-    if not active and not any(row.get("state") == "needs_review" for row in info.values()):
+        paused |= state == "needs_review" or (record.get("platform") in ("dsm", "ubuntu") and state not in dsm.STABLE)
+    if not active and record.get("platform") in ("dsm", "ubuntu"):
+        cfg = dsm.verified_config(root, record)
+        with host.ipc_handles(cfg) as handles:
+            pending = set(os.listdir(handles["requests"]))
+            if pending:
+                info["queue_requires_review"] = True
+                if not paused and pending == {host.REQUEST}:
+                    info["pending_backup"] = host.request_id(handles["requests"])
+                    info["queue_review_command"] = site_command(root, "review-queue")
+                paused = True
+    if not active and not paused:
         info["start_command"] = site_command(root, "start")
     info.update(project=record["project"], instance_id=record["instance"], origin=record["origin"],
                 worker_listening=active)
@@ -665,13 +709,22 @@ def run(args):
     os.umask(0o077)
     need(host.PROJECT.fullmatch(args.project), "invalid_project")
     package = Path(sys.argv[0]).absolute()
+    api = sys.modules[__name__]
+    if args.action in ("boot", "health"):
+        return dsm.scheduled(api, args, package)
+    if args.action in ("ubuntu-boot", "ubuntu-health"):
+        return ubuntu.scheduled(api, args, package)
+    prepared = None
     root = BASE / args.project
-    if args.action == "install":
+    if args.action in ("install", "rebind"):
+        prepared = prepare_install(args, package)
+        root = dsm.install_location(api, args, prepared)
         managed_dir(BASE)
         managed_dir(root)
     else:
+        root = dsm.canonical_root(api, root)
         record = read_record(root)
-        need(package == root / ARCHIVE and hashlib.sha256(package.read_bytes()).hexdigest() == record["installer_sha256"],
+        need(package.resolve(strict=True) == root / ARCHIVE and hashlib.sha256(package.read_bytes()).hexdigest() == record["installer_sha256"],
              "use_installed_site_tool")
         if args.action == "status":
             print(json.dumps(status(root, record), ensure_ascii=False, sort_keys=True))
@@ -706,26 +759,35 @@ def run(args):
         need(stat.S_ISREG(meta.st_mode) and (meta.st_uid, meta.st_gid, meta.st_nlink) == (0, 0, 1)
              and stat.S_IMODE(meta.st_mode) == 0o600, "untrusted_install_lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.action == "install":
-            install(root, args, package)
+        def launch(record):
+            # systemd's verified entry takes this lock itself before repairing the worker.
+            if record["platform"] == "ubuntu":
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            start(root, record)
+        if args.action in ("install", "rebind"):
+            install(root, args, package, prepared, launch=False)
             record = read_record(root)
+            launch(record)
             print("本站维护服务已就绪。 " + record["origin"] + "/maintenance")
             if record["platform"] == "dsm":
-                print("请在 DSM 任务计划保存一个由 root 在开机时触发的任务。任务脚本为")
-                print(site_command(root, "start"))
+                print("请从新版《本站维护说明》复制本站开机脚本和独立巡检脚本。升级后请同步更新两项任务。")
+        elif args.action == "review-queue":
+            dsm.review_queue(api, root, record)
+            launch(record)
+            print("已留存撤销回执，原请求未执行。本站维护服务已恢复接单。")
         elif args.action in KEY_ACTIONS:
             host.archive_module({"archive": str(root / "dsm-backup.pyz"), "sha256": record["archive_sha256"]})
             import key_lifecycle
             key_lifecycle.run(sys.modules[__name__], root, record, args.action)
         elif args.action == "start":
-            start(root, record)
+            launch(record)
             print("本站维护服务已开始监听。")
         else:
             need(host.HEX_ID.fullmatch(args.operation), "invalid_operation")
             command_args = [PYTHON, "-I", root / WORKER, args.action, "--state", root / "state",
                             "--key-image", record["image"], "--operation", args.operation]
             need(subprocess.call([str(a) for a in command_args], env=ENV) == 0, "original_job_still_requires_review")
-            start(root, record)
+            launch(record)
             print("本站维护服务已恢复接单。")
     return 0
 
@@ -733,7 +795,8 @@ def run(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="安装本站宿主维护服务、查询离线回单或收尾原任务")
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("install", "status", "check-backup", "configure-backup-alerts", "configure-backup-mail",
+    for action in ("install", "rebind", "review-queue", "boot", "health", "ubuntu-boot", "ubuntu-health",
+                   "status", "check-backup", "configure-backup-alerts", "configure-backup-mail",
                    "test-backup-mail", "deliver-backup-mail", "login-code", "start",
                    "review-backup", "review-enrollment", "review-restore", *KEY_ACTIONS):
         sub=commands.add_parser(action)
@@ -744,10 +807,12 @@ def main(argv=None):
             sub.add_argument("--event", help=argparse.SUPPRESS)
         if action=="configure-backup-mail":
             sub.add_argument("--use-dsm-recipient", action="store_true", help="采用 DSM 通知中唯一的收件邮箱")
-        if action=="install":
+        if action in ("install", "boot", "health", "rebind"):
             for flag in ("station", "instance", "origin"):
                 sub.add_argument("--"+flag, required=True)
-        if action.startswith("review-"):
+        if action in ("ubuntu-boot", "ubuntu-health"):
+            sub.add_argument("--instance", required=True)
+        if action.startswith("review-") and action != "review-queue":
             sub.add_argument("--operation", required=True)
     args=parser.parse_args(argv)
     try:
@@ -755,6 +820,18 @@ def main(argv=None):
     except Exception as exc:
         code = str(exc) if isinstance(exc, owner.RecoveryError) else host.machine_code(exc,"host_install_environment_invalid")
         help_text = {
+            "initial_maintenance_mount_already_in_use": "发现旧站维护资料，已停止。请先核对宿主绑定，再按《本站维护说明》处理。",
+            "dsm_binding_missing": "缺少本站私有维护资料。请保留原站，按《本站维护说明》核实后重新绑定。",
+            "dsm_program_missing": "本站维护程序缺失。请先核对原站及任务，再按本站说明检查开机服务。",
+            "dsm_link_mismatch": "本站维护目录或兼容入口冲突。请保留两处资料，核实绑定与卷位置。",
+            "dsm_private_directory_untrusted": "私有目录权限不符合要求，请检查所属用户、用户组和访问控制列表。",
+            "modified_existing_site_tool": "维护程序内容已变化，已停止。请核对发行包与原站安装记录。",
+            "dsm_queue_requires_review": "发现未收尾的请求，已暂停接单。请核对任务，只有待执行备份时可使用 review-queue。",
+            "dsm_listener_offline": "维护进程未运行。请核对开机任务和站点身份，再按说明处理。",
+            "dsm_sample_stale": "维护采样超过五分钟未更新。请核查卷、任务进度和维护进程。",
+            "dsm_release_changed": "维护程序与本站安装记录不符。请按新说明核实安装版本并更新开机及巡检脚本。",
+            "dsm_volume_unavailable": "无法确认受保护的数据卷，请核对本站目录、挂载及权限。",
+            "dsm_rebind_not_safe": "旧站资料不完整或仍有任务，不能自动接管。请保留现场并核查原任务。",
             "operator_cancelled": "已退出本站管理员操作。",
             "invalid_heartbeat_url": "请输入有效的 HTTPS 监测地址（443 端口，使用路径中的令牌）。",
             "invalid_backup_alert_days": "提醒天数须为 1–365 的整数。",
@@ -782,7 +859,18 @@ def main(argv=None):
             "prepare_key_change_first": "请先在本站准备换钥并保存新钥匙。",
             "key_change_backup_not_verified": "首份新备份尚未通过核验。请核对本站备份和服务状态，再在本次操作上继续或取消。",
             "rotation_requires_completion": "此次换钥已进入备份或提交阶段。请用完成换钥命令核对并继续同一次操作。",
-            "container_manager_identity_outdated": "已在换钥前停止。群晖 Container Manager 登记的本站 Web 或 API 容器编号已过期，原钥匙仍然有效。请保留已保存的新钥匙和确认码。服务器管理员可按《站主升级》核对并重新登记本项目受影响的 Web 或 API 容器，确认服务正常，再用原确认码继续完成本次换钥。",
+            "container_manager_identity_outdated": "群晖登记的本站 Web 或 API 容器编号已过期。请保留原容器，按《站主升级》核对。若正在换钥，请保留原钥匙、新钥匙和确认码，核实后再继续原操作。",
+            "container_manager_not_ready": "请先核对群晖 Container Manager 是否已安装并运行。",
+            "ubuntu_docker_not_trusted": "请核对 Ubuntu 本机 Docker 的安装路径、属主及权限。",
         }
+        registration = re.fullmatch(r"dsm_(web|api)_registration_(missing|sync_failed|disabled|invalid)", code)
+        if registration:
+            role = "Web" if registration[1] == "web" else "API"
+            help_text[code] = ("无法核实群晖 " + role + " 容器登记。请保留原容器、备份和钥匙，"
+                               "在 Container Manager 核对本站项目、容器编号及运行状态。")
         print(help_text.get(code, "本站维护操作未完成。请核对本站资料和离线状态。") + " (" + code + ")", file=sys.stderr)
+        if args.action == "ubuntu-boot" and code in (
+                "dsm_queue_requires_review", "original_operation_requires_review", "dsm_binding_missing",
+                "existing_site_or_version_differs", "modified_existing_site_tool", "existing_worker_binding_differs"):
+            return 78
         return 1

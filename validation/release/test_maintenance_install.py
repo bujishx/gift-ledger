@@ -26,6 +26,19 @@ if os.name == "posix":
 
 
 class Package(unittest.TestCase):
+    def test_both_zip_apps_share_the_source_clock_and_ship_the_host_helper(self):
+        import build_dsm_backup
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GIFTLEDGER_SOURCE_EPOCH="1767225601"):
+            inner, outer = Path(tmp) / "inner.pyz", Path(tmp) / "outer.pyz"
+            build_dsm_backup.build(inner)
+            builder.build(inner, outer)
+            for path in (inner, outer):
+                with zipfile.ZipFile(path) as archive:
+                    self.assertEqual({i.date_time for i in archive.infolist()}, {(2026, 1, 1, 8, 0, 0)})
+            with zipfile.ZipFile(inner) as archive:
+                self.assertEqual(archive.read("archive_time.py"),
+                                 (ROOT / "backend/app/services/archive_time.py").read_bytes())
+
     def test_deterministic_archive_includes_matching_scripts_and_checked_inner_engine(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

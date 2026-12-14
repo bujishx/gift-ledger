@@ -1,42 +1,38 @@
-# 往来有礼 · 单文件安装候选版 · Linux/amd64
+# 往来有礼 · 单文件安装 · 开发版
 # 建站前先查看同一发行页的《安装前检查端口与网络》（Install-network.zh.txt）。
 # 同一台主机再建独立站时，请另取项目名、另选空闲 HTTPS 端口、另建专用空文件夹。局域网 IP 可以相同。
 # 群晖用户可在 File Station 新建文件夹，例如 docker/gift-ledger-family，把本文件放进去。
 # 在 Container Manager → 项目 → 新增 中填写项目名、选择该文件夹，并使用已有 YAML。
-# 默认数据在该文件夹的 data/，备份在 backups/。升级已有站时，沿用原项目名和数据目录。
+# 安装后到站点目录的 data/ 取「项目名-实例短号-本站维护说明.txt」，备份在 backups/。
 
-# ★ 以下 4 项为站点设置，第 4 项可选。
 
-# 设置项 1　项目名
-# 群晖在“新增项目”中填写项目名即可，这里的默认值可保留。建议两处同名，方便以后在终端操作。
-# Ubuntu 直接运行 docker compose up -d 时会使用这里的名字，例如 gift-ledger-family。
-name: gift-ledger
 
-# 设置项 2　服务器的内网 IP 地址
-# 把 192.168.1.20 换成服务器实际的局域网 IPv4 地址，保留引号和变量写法。
-x-site-ip: &site-ip "${GIFTLEDGER_SITE_IP:-192.168.1.20}"
 
-# 设置项 3　内网记账和维护使用的 HTTPS 端口
-# 如果 8443 空闲，可以保留。同一 IP 上再建一个站时，请选另一个空闲端口，例如 8444。
-x-site-port: &site-port "${GIFTLEDGER_HTTPS_PORT:-8443}"
+# ★ 以下 4 项为站点设置，只改下方四项引号里的值。
+# 原站升级时，沿用原站点目录和以下四项原值。原来留空的仍留空。
+x-settings:
+  # 1 项目名（与群晖项目名一致），示例：site_name: &name "gift-ledger"
+  site_name: &name "gift-ledger"
 
-# 设置项 4　外网记账地址（可选）
-# 只在内网使用时，保留下一行的空值。需要外网记账时，在 :- 和 } 之间填入完整的 HTTPS 地址，
-# 例如 https://ledger.example.com:51888。反向代理发给上游的 Host 应固定为外部域名及端口，
-# 例如 ledger.example.com:51888，转发目标为上方设置的内网 HTTPS 地址。站点维护仍使用内网 IP。
-x-reverse-proxy-origin: &reverse-proxy-origin "${GIFTLEDGER_REVERSE_PROXY_ORIGIN:-}"
-# 第 4 项的代理来源核验（可选）。专用代理填写准确的代理 IPv4。同机 DSM 通常使用密钥模式。
-# 在代理覆盖 X-Real-IP 为 $remote_addr。密钥模式还需覆盖 X-GiftLedger-Proxy-Key，详见安装说明。
-# 两项留空时公网登录仍有整站限速。请将真实密钥保存在本站 .env，切勿填入分享给他人的 YAML。
-x-reverse-proxy-ip: &reverse-proxy-ip "${GIFTLEDGER_REVERSE_PROXY_IP:-}"
-x-reverse-proxy-key: &reverse-proxy-key "${GIFTLEDGER_REVERSE_PROXY_KEY:-}"
+  # 2 服务器内网 IP，示例：site_ip:   &ip   "192.168.1.20"
+  site_ip:   &ip   "192.168.1.20"
+
+  # 3 内网 HTTPS 端口（选空闲端口），示例：site_port: &port "8443"
+  site_port: &port "8443"
+
+  # 4 外网记账地址（仅内网使用时可留空），示例：site_url:  &url  "https://ledger.example.com:51888"
+  site_url:  &url  ""
+
+
 
 # ★ 常规安装只需核对上方的站点设置。
-# 以下为程序配置，常规安装请保留原值
-# 站点资料在 data/ 中，以项目名和实例短号开头。备份、恢复与证书操作见“本站维护说明”，离线指南见 data/站主指南/。
+# 以下为程序配置，常规安装无需修改。
+name: *name
+
+# Ubuntu 在项目目录运行 docker compose logs prepare 可查看本站资料提示。
 x-site: &site
-  GIFTLEDGER_SITE_IP: *site-ip
-  GIFTLEDGER_HTTPS_PORT: *site-port
+  GIFTLEDGER_SITE_IP: *ip
+  GIFTLEDGER_HTTPS_PORT: *port
   GIFTLEDGER_PROJECT: "${COMPOSE_PROJECT_NAME:-gift-ledger}"
   PYTHONDONTWRITEBYTECODE: "1"
   PYTHONUNBUFFERED: "1"
@@ -223,7 +219,7 @@ services:
       initialize: {condition: service_completed_successfully}
     environment:
       <<: *app
-      GIFT_LEDGER_REVERSE_PROXY_ORIGIN: *reverse-proxy-origin
+      GIFT_LEDGER_REVERSE_PROXY_ORIGIN: *url
       GIFTLEDGER_MAINTENANCE_DIR: /run/giftledger-maintenance
       GIFTLEDGER_OWNER_STATE_DIR: /run/giftledger-owner
       GIFTLEDGER_LOGIN_LOCK_DIR: /var/lib/gift-ledger
@@ -264,15 +260,16 @@ services:
     depends_on:
       api: {condition: service_healthy}
     environment:
-      GIFTLEDGER_SITE_IP: *site-ip
-      GIFTLEDGER_HTTPS_PORT: *site-port
-      GIFT_LEDGER_REVERSE_PROXY_ORIGIN: *reverse-proxy-origin
-      GIFTLEDGER_REVERSE_PROXY_IP: *reverse-proxy-ip
-      GIFTLEDGER_REVERSE_PROXY_KEY: *reverse-proxy-key
+      GIFTLEDGER_SITE_IP: *ip
+      GIFTLEDGER_HTTPS_PORT: *port
+      GIFT_LEDGER_REVERSE_PROXY_ORIGIN: *url
+      # 可选的代理来源核验，见安装说明「反向代理高级设置」。
+      GIFTLEDGER_REVERSE_PROXY_IP: "${GIFTLEDGER_REVERSE_PROXY_IP:-}"
+      GIFTLEDGER_REVERSE_PROXY_KEY: "${GIFTLEDGER_REVERSE_PROXY_KEY:-}"
     ports:
       - target: 443
-        published: *site-port
-        host_ip: *site-ip
+        published: *port
+        host_ip: *ip
     volumes:
       - "${GIFTLEDGER_SITE_DIR:-.}/data/tls_config:/etc/nginx/certs:ro"
     networks: [private, front]

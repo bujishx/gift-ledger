@@ -72,6 +72,30 @@ def read_host_snapshot(root: Path, owner: OwnerSessions, now: datetime) -> tuple
         return {}, None
 
 
+def host_availability(root: Path, owner: OwnerSessions, now: datetime, snapshot=None) -> dict:
+    data, sampled = snapshot if snapshot is not None else read_host_snapshot(root, owner, now)
+    last = timestamp(sampled)
+    state = "ready" if data else "unknown"
+    if last and last > now + timedelta(seconds=5):
+        state, sampled = "clock", None
+    elif last and not data:
+        state = "stale"
+    try:
+        marker = host_json(root, "worker.json")
+        if (marker.get("project"), marker.get("instance")) == owner.binding[:2]:
+            observed = timestamp(marker.get("observed_at"))
+            if (
+                observed
+                and observed <= now + timedelta(seconds=5)
+                and (not last or observed >= last)
+            ):
+                if marker.get("state") in ("offline", "review"):
+                    state = marker["state"]
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return {"state": state, "sampled_at": sampled}
+
+
 def single(db: Session, statement):
     try:
         return db.scalar(statement)
@@ -83,6 +107,7 @@ def single(db: Session, statement):
 def overview(db: Session, owner: OwnerSessions, root: Path):
     now = datetime.now(UTC)
     host, sampled = read_host_snapshot(root, owner, now)
+    worker = host_availability(root, owner, now, (host, sampled))
     expires = timestamp(host.get("certificate_expires_at"))
     database_ok = single(db, text("SELECT 1")) == 1
     totals = {name: None for name in TABLES}
@@ -117,19 +142,27 @@ def overview(db: Session, owner: OwnerSessions, root: Path):
 
     health = host.get("backup_health")
     warnings = {"failed", "overdue", "never", "unknown"}
-    if (not isinstance(health, dict) or type(health.get("days")) is not int or not 1 <= health["days"] <= 365
-            or not isinstance(health.get("issues"), list)
-            or not all(isinstance(item, str) and item in warnings for item in health["issues"])):
+    if (
+        not isinstance(health, dict)
+        or type(health.get("days")) is not int
+        or not 1 <= health["days"] <= 365
+        or not isinstance(health.get("issues"), list)
+        or not all(isinstance(item, str) and item in warnings for item in health["issues"])
+    ):
         health = {"days": None, "last_verified_at": None, "issues": ["unknown"]}
     else:
         last_verified = timestamp(health.get("last_verified_at"))
-        health = {"days": health["days"], "last_verified_at": iso(last_verified) if last_verified else None,
-                  "issues": list(dict.fromkeys(health["issues"]))}
+        health = {
+            "days": health["days"],
+            "last_verified_at": iso(last_verified) if last_verified else None,
+            "issues": list(dict.fromkeys(health["issues"])),
+        }
 
     return {
         "project": owner.binding[0],
         "instance": owner.binding[1],
         "checked_at": iso(now),
+        "maintenance": worker,
         "sampled_at": sampled,
         "service": {
             "web": web if web in ("ok", "unavailable") else "unknown",
@@ -163,7 +196,11 @@ def include_web_task(value: dict, root: Path, task: dict) -> None:
     """Include queued work and failures that occurred before the backup engine could start."""
     state = task["state"]
     if state in ("queued", "running", "needs_review"):
-        if state == "needs_review" and "backup_health" in value and "failed" not in value["backup_health"]["issues"]:
+        if (
+            state == "needs_review"
+            and "backup_health" in value
+            and "failed" not in value["backup_health"]["issues"]
+        ):
             value["backup_health"]["issues"].insert(0, "failed")
         value["backup"] = {
             "state": state,

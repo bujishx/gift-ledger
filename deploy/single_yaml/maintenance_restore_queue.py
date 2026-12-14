@@ -128,6 +128,8 @@ class Task:
         self.input = Path(cfg["station"]) / "restore-input"
 
     def set(self, phase, **fields):
+        # A successful review replaces the prior diagnostic in both published receipts.
+        self.public.pop("code", None)
         self.public["state"] = phase
         self.public.update(fields)
         write(self.host, self.state, self.handles, self.record)

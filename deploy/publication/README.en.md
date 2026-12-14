@@ -6,18 +6,60 @@ A self-hosted gift ledger for your LAN or VPN. The initial release supports Linu
 
 Before installation, check the TCP port and Docker subnets on the intended server. The guide includes read-only commands for Ubuntu and DSM and shows how to distinguish a port conflict from an exhausted Docker address pool. [Pre-install port and network checks (Chinese)](https://github.com/bujishx/gift-ledger/releases/latest/download/Install-network.zh.txt)
 
-Download the [docker-compose.yml](https://github.com/bujishx/gift-ledger/releases/latest/download/docker-compose.yml) into a dedicated empty folder. Set the LAN IP and an available HTTPS port at the top of the file, for example `192.168.1.20` and `8443`. For online installations the server must be able to pull the pinned images. For an offline candidate, verify and import the supplied images according to the package instructions and use the YAML supplied in that same package.
+Download the [docker-compose.yml](https://github.com/bujishx/gift-ledger/releases/latest/download/docker-compose.yml) into a dedicated empty folder. Under `x-settings`, edit only the text inside the double quotes. Keep the indentation and the names after `&`. Set the project name (`site_name`), LAN IP (`site_ip`) and an available HTTPS port (`site_port`). Leave `site_url` as `""` for LAN-only use. For online installations the server must be able to pull the pinned images. For an offline candidate, verify and import the supplied images according to the package instructions and use the YAML supplied in that same package.
 
-- **Ubuntu** Set the project name in the top-level `name:` field. With Docker Engine and the Compose plugin installed, run `docker compose up -d` in that folder.
-- **Synology** In File Station, create a dedicated empty folder such as `/volume1/docker/gift-ledger-family` and put the YAML there. In Container Manager, open **Project → Create**, enter a project name, select that folder and use its existing YAML. You can choose the folder name. Setting `name:` in the YAML to match the Synology project name makes it easier to manage the site from a terminal later.
+- **Ubuntu** Check that `site_name` matches the project name. With Docker Engine and the Compose plugin installed, run `docker compose up -d` in that folder.
+- **Synology** In File Station, create a dedicated empty folder such as `/volume1/docker/gift-ledger-family` and put the YAML there. In Container Manager, open **Project → Create**, enter a project name, select that folder and use its existing YAML. You can choose the folder name. Set `site_name` to match the Synology project name.
 
 For a second independent site on the same host, choose a different project name, another available HTTPS port and a separate empty folder. Both sites can use the same LAN IP. By default each site's data and backups are stored under its own folder.
 
-In the site’s `data/` folder, filenames begin with the project name and the first eight characters of the instance ID. Open the file ending in `-网站地址.txt` for the URL and the file ending in `-本站维护说明.txt` for the site's project name, instance and ready-to-copy maintenance commands.
+### Find the maintenance notes and certificate
+
+On **Ubuntu**, the default `data/` directory sits next to `docker-compose.yml`. In this example the project name is `gift-ledger-family` and the first eight characters of its instance ID are `1234abcd`.
+
+```text
+/srv/gift-ledger-family/
+├── docker-compose.yml
+├── data/
+│   ├── gift-ledger-family-1234abcd-本站维护说明.txt
+│   ├── gift-ledger-family-1234abcd-网站地址.txt
+│   ├── gift-ledger-family-1234abcd-本站根证书.cer
+│   └── 站主指南/
+└── backups/
+```
+
+In the folder containing the YAML, use the first command to see the default data path and the second to check the `prepare` log for filenames or errors.
+
+```sh
+realpath -e ./data
+docker compose logs prepare
+```
+
+If you set `GIFTLEDGER_SITE_DIR` or forgot where you installed the site, run this read-only command on Ubuntu with Docker access. It lists each project's actual data path, including stopped `prepare` containers. Match the project name before choosing a folder.
+
+```sh
+docker ps -aq --filter label=com.docker.compose.service=prepare --filter label=com.docker.compose.oneoff=False |
+  xargs -r docker inspect --format '{{range .Mounts}}{{if eq .Destination "/station"}}{{index $.Config.Labels "com.docker.compose.project"}}  {{.Source}}/data{{end}}{{end}}'
+```
+
+Connect to Ubuntu over SFTP and open that directory. On **Synology**, open the project’s `data/` folder in File Station. Check the project name and instance prefix before downloading the files you need.
+
+| File or folder | Purpose |
+| --- | --- |
+| 本站维护说明.txt | Read this first for the maintenance URL and commands specific to this site. Get a fresh copy after each upgrade |
+| 网站地址.txt | LAN bookkeeping URL |
+| 本站根证书.cer | Root certificate for client devices. Check its fingerprint before trusting it |
+| 站主指南/ | Optional offline guides |
+
+You can also read the notes on the server. **Avoid downloading or sharing the entire `data/` directory.** It also holds the database and private settings. If files are missing, check the project, mount and `prepare` log first. Keep the existing data intact. Older sites may use filenames without the prefix.
+
+### Enable maintenance and open the site
 
 **After installation and each version upgrade**, open the newly generated maintenance notes. Run the full installation command under “安装或升级本站网页维护服务（首次安装及版本升级后执行）” in an administrator terminal on the server. Wait for “本站维护服务已就绪” and check the version on the LAN maintenance page. Ubuntu enables startup at boot automatically.
 
-**On Synology DSM, we recommend three tasks per site**, all run as root. Start the maintenance service at boot, check the site certificate daily and run the email reminder weekly after testing delivery. Check the saved scripts and schedules against the new notes, edit existing tasks as needed and create only missing tasks. Use only the single startup line for the boot task. Reminders do not create backups.
+Ubuntu stores private maintenance state under `/var/lib/giftledger-maintenance`. An independent systemd timer checks it every five minutes and reports failures to the local journal and console. Startup restores missing program files only after verification. Follow the site notes to review a lost binding or a pending request.
+
+**On Synology DSM, we recommend four root tasks per site.** Start maintenance at boot, check the worker independently every five minutes, check the certificate daily and run the weekly backup reminder after testing delivery. Replace both the boot and health scripts from the newly generated site notes after every upgrade. Enable DSM task failure notifications and keep the exited prepare container. Reminders do not create backups.
 
 Transfer the certificate ending in `-本站根证书.cer` from that folder to your phone or Mac and compare its SHA-256 fingerprint before trusting it. The “核对公开根证书” block reads the Docker log over SSH and checks the certificate file on the server, including when the DSM log viewer is empty. A second download may have `(1)` in the filename. Match the fingerprint. Connect to your LAN or VPN, open the site, register, finish your profile and record a gift.
 
@@ -27,20 +69,28 @@ Restart the server and confirm the same account still shows that gift. Contact t
 
 ## Optional HTTPS domain for remote bookkeeping
 
-Leave `x-reverse-proxy-origin` empty for a LAN-only site. To enable remote bookkeeping, set it to the browser-facing HTTPS origin, for example `"${GIFTLEDGER_REVERSE_PROXY_ORIGIN:-https://ledger.example.org:51888}"`. Keep the LAN IP, port and data directory. Compose still publishes only the LAN port.
+Leave setting 4 empty for LAN-only access. For remote bookkeeping, enter the browser-facing HTTPS origin, for example `https://ledger.example.com:51888`. Enter the address inside the double quotes for `site_url`.
 
-Configure the DSM HTTPS reverse proxy with a certificate for the public domain and the site's original LAN HTTPS address as its destination. Set the upstream `Host` on that public rule to the public domain and external port, for example `ledger.example.org:51888` (443 can be omitted). Preserve the browser's `Origin`. Expose only the reverse proxy on your router. The LAN site's port must stay private. A request carrying common proxy headers and the LAN Host is rejected.
+Keep a verified backup off the server before upgrading. Retain the existing project, site folder, LAN IP, HTTPS port and public origin. If the old site used `.env` or a startup script to supply addresses or ports, copy the effective values into the new settings before upgrading. The new template uses the quoted values directly by default. The site certificate is checked against the LAN IP and the maintenance service is bound to the LAN URL, including its port. Keep these settings unchanged during upgrades. See the [upgrade guide (Chinese)](docs/站主升级.md).
 
-Public login accepts one request per second per verified client IP and two per second across the site. Each limit allows two extra requests in a burst. LAN and public business sign-ins share one password-verification slot. A busy response asks the user to retry and does not count as a wrong password. Reading and writing ledger entries use no login quota.
+To enable or change a public origin separately, update setting 4, DNS, the proxy rule and the domain certificate together. Forward to the original LAN HTTPS address. Pin the upstream `Host` to the public domain and port, for example `ledger.example.com:51888` (443 may be omitted). Preserve the browser’s `Origin`. Expose only the proxy through your router.
 
-To give visitors behind a reverse proxy separate IP budgets, have the public rule **overwrite** the upstream request header `X-Real-IP` with `$remote_addr` and configure how the site verifies the proxy.
+Reapply the existing project and verify the same ledger entry after separate domain and LAN logins. Confirm that the public domain denies `/maintenance` and the LAN maintenance page opens. Use the LAN for maintenance, backups and restores. To disable public access, set `site_url` back to `""`, reapply the project and disable the corresponding public forwarding rule.
 
-- **DSM on the same NAS or a shared Docker gateway.** Generate a key on your own terminal with `openssl rand -hex 32`. Add `GIFTLEDGER_REVERSE_PROXY_KEY=your_64_lowercase_hex_characters` to a private `.env` file beside the YAML. In DSM, open Control Panel → Login Portal → Advanced → Reverse Proxy and edit this site's public rule. In its custom request headers set `X-Real-IP` to `$remote_addr` and overwrite `X-GiftLedger-Proxy-Key` with the same generated key. Save and rebuild the existing project. Keep `.env` private and retain the empty defaults in any YAML you share.
-- **Separate proxy with a dedicated fixed IPv4 address.** Set `GIFTLEDGER_REVERSE_PROXY_IP=your_proxy_IPv4` in the adjacent `.env` file. Use the actual TCP peer seen by the web container, exclusively assigned to this proxy. Keep the `X-Real-IP` override. For a shared gateway use the key method above. If both an IP and a key are configured, the site checks both.
+### Advanced reverse proxy settings
 
-Existing public URLs continue to work after an upgrade. Leaving both settings empty retains the site-wide budget and backend slot for public sign-ins. Once proxy verification is configured, a public sign-in with an unverified proxy or missing or invalid client IP is rejected before checking the password. If the sign-in page reports an unverified source, check the configured peer IP or key and the proxy's client address override. Visitors sharing one public egress IP share that source budget.
+**Leave both variables empty by default.** A standard installation needs only one YAML file. Public sign-ins and registrations have separate site-wide limits. To apply additional per-IP limits, configure one of the following proxy verification methods.
 
-Apply the YAML in the existing project. Sign in separately on the domain and LAN address to access the same ledger. Verify that the public domain denies `/maintenance` and the LAN maintenance page opens. Site maintenance, database backups and personal backup and restore are available on the LAN. To turn off remote access, clear the optional value and reapply the project. When upgrading, first keep a verified backup off the server. [Upgrade guide (Chinese)](docs/站主升级.md)
+| Deployment | Variable |
+| --- | --- |
+| DSM on the same NAS or a shared Docker gateway | `GIFTLEDGER_REVERSE_PROXY_KEY`, a secret shared by this site and its proxy |
+| A separate proxy with a dedicated fixed IPv4 address | `GIFTLEDGER_REVERSE_PROXY_IP`, the TCP source IPv4 address seen by the web container and used exclusively by this proxy |
+
+1. Set the variable in the deployment environment or in a private `.env` file alongside the YAML. For a key, run `openssl rand -hex 32` in your own terminal and use the resulting 64 lowercase hexadecimal characters as `GIFTLEDGER_REVERSE_PROXY_KEY`. For a dedicated IP, replace the example address in `GIFTLEDGER_REVERSE_PROXY_IP=192.0.2.10` with the proxy's actual source address. Keep real keys out of shared YAML files.
+2. On the public proxy rule, overwrite the upstream `X-Real-IP` header with `$remote_addr`. For key verification, also overwrite `X-GiftLedger-Proxy-Key` with the same secret. On DSM, edit the custom request headers under Control Panel → Login Portal → Advanced → Reverse Proxy.
+3. Save the rule, reapply the existing project and test a public login. If both variables are set, both must match. If registration or login reports an unverified source, check the peer IP, key and `X-Real-IP`. The site rejects unverified requests before checking passwords.
+
+Public login accepts one request per second per verified IP and two per second across the site. Each limit allows two extra requests in a burst. Registrations have separate budgets at the same rates. Visitors sharing one public egress IP share a source budget. Registration, login and password confirmation share a single password verification slot. Busy responses do not count as failed passwords. Per-account and site-wide failure limits remain active. Reading and writing ledger entries use no login quota.
 
 ## Find a maintenance action
 
@@ -60,6 +110,8 @@ Maintenance actions includes key enrollment, key recovery and rotation, backup, 
 2. **Enroll a key for this site's backups.** Both a site started from scratch and a site restored from an old backup offer “上传旧钥匙登记” (upload an existing key for enrollment) and “生成新钥匙登记” (generate and enroll a new key). Select the original key file on your computer or USB drive, such as `identity.txt` or an `.agekey` file. A key newly generated in the browser is named `key-<first 32 hex digits of the file’s SHA-256>.agekey`. Download it and select the saved file. Confirm and wait for “本站备份钥匙登记通过”. Reopen “本站备份钥匙” to see the enrolled filename and public key, compare a local key file in your browser, and check whether the site has completed a backup with verified decryption.
 3. **Start a backup.** Choose “开始备份”. The button shows “等待执行” while the request is queued and “备份中” while it runs. The site briefly goes offline. Return to the same page, choose “查看备份结果”, and download the verified ZIP. Store the ZIP and its original key separately. Sign in to the ledger and check the last transaction and totals.
 4. **Restore an old backup to a separate, empty site.** Use a different project name, empty directory and available port. Before registering any account, open the **target** site's maintenance page, select the source backup and its matching original key, and choose “上传并预检”. Check the source, entry count, target URL and project before entering “恢复” and confirming. Use the original account to check the restored ledger. For the first daily backup of the site restored from the old backup, choose “上传旧钥匙登记” to reuse the original key or “生成新钥匙登记” to create a new one. [Recovery guide](docs/从备份恢复.md)
+
+**Check a backup and its original key locally.** In Site maintenance, choose **核对备份与钥匙 → 核对**, select one site backup ZIP or all five files, then select the original key and choose **开始核对**. The browser decrypts and checks the files locally without uploading them, changing the ledger or requiring key enrollment. A successful check shows the source project, completion time and backup ID. The local check supports up to 128 MiB. [Check and restore a backup (Chinese)](docs/从备份恢复.md#只核对备份与钥匙)
 
 **Recover or change the daily backup key.** On the site maintenance page, choose the recovery or replacement action in the “管理已登记的备份钥匙” card. On DSM or Ubuntu the server administrator checks the site address, project and instance, enters the browser receiver code and returns the encrypted receipt to the same page. Confirm a recovered key by decrypting its matching backup. Under “更换今后备份的钥匙”, choose “使用已有钥匙” to use an existing file or “生成新钥匙” to generate a new one. Selecting the current key leaves its registration in place. For a different existing file, open the administrator receipt and paste the encrypted key package into the waiting administrator terminal. For a newly generated key, download and reopen the saved file. Use the confirmation code to authorize a first backup. The new key takes effect after actual decryption verification. Keep the key used for each historical backup.
 

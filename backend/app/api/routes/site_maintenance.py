@@ -9,6 +9,7 @@ import stat
 import tempfile
 import zipfile
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -16,8 +17,9 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
-from app.api.maintenance_access import HEADERS, require_owner
+from app.api.maintenance_access import HEADERS, owner_sessions, require_owner
 from app.services import maintenance_restore_protocol as restore_wire
+from app.services.maintenance_overview import host_availability
 
 router = APIRouter(prefix="/api/v1/maintenance", include_in_schema=False)
 RESOURCES = Path(__file__).resolve().parents[2] / "resources"
@@ -180,12 +182,39 @@ def maintenance_script():
 
 @router.get("/console.js")
 def maintenance_console():
-    return FileResponse(RESOURCES / "owner_console.js", media_type="text/javascript", headers=HEADERS)
+    return FileResponse(
+        RESOURCES / "owner_console.js", media_type="text/javascript", headers=HEADERS
+    )
 
 
 @router.get("/page.css")
 def maintenance_style():
     return FileResponse(RESOURCES / "site_maintenance.css", media_type="text/css", headers=HEADERS)
+
+
+def require_listener(request: Request) -> None:
+    # Legacy bearer-only workers predate the owner snapshot protocol.
+    if not hasattr(request.app.state, "maintenance_owner_dir"):
+        return
+    health = host_availability(
+        request.app.state.maintenance_root, owner_sessions(request), datetime.now(UTC)
+    )
+    if health["state"] != "ready":
+        raise HTTPException(
+            503, "无法确认维护服务正在接单，本次操作未提交。请到站点总览刷新状态。", headers=HEADERS
+        )
+
+
+@router.get("/availability")
+def maintenance_availability(request: Request):
+    owner = require_owner(request)
+    root = request.app.state.maintenance_root
+    health = host_availability(root, owner, datetime.now(UTC))
+    try:
+        health["backup_state"] = queue_status(root)["state"]
+    except HTTPException:
+        health["backup_state"] = "unknown"
+    return JSONResponse(health, headers=HEADERS)
 
 
 @router.get("/status")
@@ -219,6 +248,7 @@ def request_backup(body: BackupRequest, request: Request):
                     "running",
                 }:
                     return JSONResponse(status, status_code=409, headers=HEADERS)
+                require_listener(request)
                 publish_request(root, body.operation_id, directory_fd)
                 status = queue_status(root)
     except OSError as exc:

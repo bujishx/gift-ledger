@@ -83,6 +83,67 @@ class Tests(unittest.TestCase):
         images.release_files(site, self.refs, "example/giftledger", "v1.5.0")
         return site
 
+    def test_both_install_guides_include_host_document_discovery(self):
+        release = self.bundle()
+        for guide in ("Install.zh.md", "Install.en.md"):
+            text = (release / guide).read_text()
+            for part in ("docker compose logs prepare", "realpath -e ./data", "SFTP",
+                         "GIFTLEDGER_SITE_DIR", "/srv/gift-ledger-family/", "{{.Source}}/data",
+                         "gift-ledger-family-1234abcd-本站维护说明.txt", "站主指南/"):
+                self.assertIn(part, text)
+        self.assertIn("docker compose logs prepare", (release / "docker-compose.yml").read_text())
+
+    def test_optional_proxy_checks_are_scoped_to_web_and_documented(self):
+        release = self.bundle()
+        yaml = (release / "docker-compose.yml").read_text()
+        top, services = yaml.split("\nservices:\n", 1)
+        web = services.split("\n  web:\n", 1)[1].split("\n    ports:", 1)[0]
+        for suffix in ("IP", "KEY"):
+            variable = "GIFTLEDGER_REVERSE_PROXY_" + suffix
+            self.assertNotIn(variable, top)
+            self.assertNotIn("x-reverse-proxy-" + suffix.lower(), yaml)
+            line = '      ' + variable + ': "${' + variable + ':-}"'
+            self.assertIn(line, web.splitlines())
+            self.assertEqual(yaml.count(variable), 2)
+        for lang, title in (("zh", "反向代理高级设置"), ("en", "Advanced reverse proxy settings")):
+            guide = (release / f"Install.{lang}.md").read_text()
+            advanced = guide.split("### " + title, 1)[1].split("\n## ", 1)[0]
+            for item in ("GIFTLEDGER_REVERSE_PROXY_IP", "GIFTLEDGER_REVERSE_PROXY_KEY",
+                         "X-Real-IP", "X-GiftLedger-Proxy-Key"):
+                self.assertIn(item, advanced)
+
+    def test_four_quoted_settings_release_and_disposable_site(self):
+        folder = self.bundle()
+        original = (folder / "docker-compose.yml").read_text()
+        self.assertEqual(original.splitlines()[0], "# 往来有礼 · 单文件安装 · v1.5.0")
+        self.assertNotIn("审阅稿", original)
+        self.assertIn("# 原站升级时，沿用原站点目录和以下四项原值。原来留空的仍留空。\nx-settings:\n", original)
+        settings = original.split("\nx-settings:\n", 1)[1].split("# ★ 常规安装", 1)[0]
+        active = [s.strip() for s in settings.splitlines() if s.strip() and not s.lstrip().startswith("#")]
+        self.assertEqual(active, ['site_name: &name "gift-ledger"', 'site_ip:   &ip   "192.168.1.20"',
+                                  'site_port: &port "8443"', 'site_url:  &url  ""'])
+        examples = [s.split("示例：", 1)[1] for s in settings.splitlines() if "示例：" in s]
+        self.assertEqual(examples, active[:3] + ['site_url:  &url  "https://ledger.example.com:51888"'])
+        for language in ("zh", "en"):
+            guide = (folder / f"Install.{language}.md").read_text()
+            for entry in active:
+                self.assertIn(entry.split(":")[0], guide)
+        env = dict(COMPOSE_PROJECT_NAME="ci-demo", GIFTLEDGER_SITE_IP="127.0.0.1",
+                   GIFTLEDGER_HTTPS_PORT="16443", GIFTLEDGER_REVERSE_PROXY_ORIGIN="")
+        local = smoke.runner_yaml(original, env)
+        for field in ('site_name: &name "ci-demo"', 'site_ip:   &ip   "127.0.0.1"',
+                      'site_port: &port "16443"', 'site_url:  &url  ""'):
+            self.assertIn("  " + field, local.splitlines())
+        self.assertEqual([s for s in original.splitlines() if s.strip().startswith("#")],
+                         [s for s in local.splitlines() if s.strip().startswith("#")])
+        public = smoke.runner_yaml(local, dict(env, GIFTLEDGER_REVERSE_PROXY_ORIGIN="https://ledger.test:8443"))
+        self.assertIn('  site_url:  &url  "https://ledger.test:8443"', public.splitlines())
+        self.assertEqual(smoke.runner_yaml(public, env), local)
+        with self.assertRaises(ValueError):
+            smoke.runner_yaml(original.replace('  site_port: &port', '  missing: &port'), env)
+        legacy = 'name: gift-ledger\nx-site-ip: &site-ip "${GIFTLEDGER_SITE_IP:-192.168.1.20}"\n'
+        self.assertEqual(smoke.runner_yaml(legacy, env), legacy)
+
     def test_release_revision_tags(self):
         for tag in ("v1.8.2", "v1.8.2.1", "v10.0.0.12"):
             self.assertIsNotNone(images.RELEASE_TAG.fullmatch(tag))
@@ -377,6 +438,21 @@ class Tests(unittest.TestCase):
             self.assertIn(b"windows_site.py", launcher)
             self.assertNotIn(b"\n", launcher.replace(b"\r\n", b""))
 
+    def test_both_tool_zips_use_the_selected_commit_clock_and_support_legacy_retry(self):
+        with mock.patch.dict(os.environ, GIFTLEDGER_SOURCE_EPOCH="1767225601"):
+            release = self.bundle()
+        for name in ("mac-site-tools.zip", "windows-site-tools.zip"):
+            with ZipFile(release / name) as z:
+                self.assertEqual({i.date_time for i in z.infolist()}, {(2026, 1, 1, 8, 0, 0)})
+                self.assertTrue(all(i.extra.startswith(b"UT") for i in z.infolist()))
+        original = Path.is_file
+        with mock.patch.object(Path, "is_file", lambda p: p.name != "archive_time.py" and original(p)):
+            old = self.work / "old.zip"
+            images.write_site_tools_zip(old, b"example")
+        with ZipFile(old) as z:
+            self.assertEqual({i.date_time for i in z.infolist()}, {(2000, 1, 1, 0, 0, 0)})
+            self.assertFalse(any(i.extra for i in z.infolist()))
+
     def test_earlier_key_tool_rebuilds_without_newer_modules(self):
         source = images.selected_file
 
@@ -421,7 +497,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(api.uploads[: len(uploaded)], uploaded)
 
     def test_release_publishes_notes_below_install_links(self):
-        version = "v1.8.2.8"
+        version = "v1.8.2.9"
         path = self.work / "release"
         images.release_files(path, self.refs, "example/giftledger", version)
         api = FakeGitHub()

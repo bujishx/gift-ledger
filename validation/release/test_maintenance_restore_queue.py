@@ -68,3 +68,43 @@ def test_host_restart_during_apply_requires_original_job_review(queue, job):
         assert queue.tick(job.host, job.state, job.handles, job.cfg, job.record, job.archive, job.image)
         assert job.public["state"] == "needs_review"
         apply.assert_not_called()
+
+
+def test_success_after_review_removes_prior_error_from_all_receipts(queue, job):
+    job.public.update(state="needs_review", code="restore_failed")
+    job.record.update(engine_op="d"*32, confirmed=True)
+    job.cfg["instance"] = "test-instance"
+    job.public["preview"].update(backup_id="b"*32, gift_count=1)
+    proof = dict(operation_id="d"*32, backup_operation_id="b"*32, target=dict(instance_id="test-instance"),
+                 gift_count=1, cash_amount_all_gift_records="1.00", temporary_key_removed=True,
+                 full_database_and_app_files_verified=True)
+    with patch.object(job, "run_engine", return_value=proof), patch.object(job, "cleanup"), \
+            patch.object(queue, "retire_submission"):
+        job.apply()
+    assert "code" not in job.public and job.public["state"] == "succeeded"
+    assert len(job.host.publish.call_args_list) == 2
+    for call in job.host.publish.call_args_list:
+        assert queue.wire.unpack(call.args[2]) == job.public
+
+
+def test_rejection_before_stop_allows_worker_to_continue_but_cleanup_failure_blocks(queue, job):
+    job.record["engine_op"] = "e"*32
+    approval = {"operation_id": job.op, "preview": job.public["preview"]}
+    with patch.object(queue.enroll, "marker", return_value=job.op), \
+            patch.object(queue.enroll, "sealed_packet", return_value=approval), \
+            patch.object(queue.Task, "stopped", return_value=False), \
+            patch.object(queue.Task, "apply", side_effect=ValueError("dsm_web_registration_missing")), \
+            patch.object(queue.Task, "engine_rejected", return_value=True), \
+            patch.object(queue.Task, "cleanup") as cleanup, patch.object(queue, "retire_submission") as retire:
+        import maintenance_host
+        host = job.host
+        host.machine_code = maintenance_host.machine_code
+        assert queue.tick(host, job.state, job.handles, job.cfg, job.record, job.archive, job.image)
+        assert job.public["state"] == "failed" and job.public["code"] == "dsm_web_registration_missing"
+        retire.assert_called_once()
+        job.public.update(state="eligible")
+        cleanup.side_effect = ValueError("temporary_restore_key_cleanup_pending")
+        assert queue.tick(host, job.state, job.handles, job.cfg, job.record, job.archive, job.image)
+        assert job.public["state"] == "needs_review"
+        assert job.public["code"] == "temporary_restore_key_cleanup_pending"
+        retire.assert_called_once()

@@ -1,5 +1,6 @@
 import base64
 import json
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -19,6 +20,52 @@ def restore_site(site):
     for name in ("restore", "enrollment"):
         (site.root / "status" / (name + ".json")).write_text(json.dumps(record))
     return site, record
+
+
+@pytest.mark.parametrize("condition", ["unknown", "foreign", "stale", "clock", "offline", "review"])
+def test_worker_unavailable_blocks_new_jobs_but_preserves_reads(restore_site, condition):
+    site, _ = restore_site
+    auth = headers(site.verified())
+    status = site.root / "status"
+    path = status / "overview.json"
+    sample = json.loads(path.read_bytes())
+    now = datetime.now(UTC)
+    if condition == "unknown":
+        path.unlink()
+    elif condition == "foreign":
+        path.write_text(json.dumps(dict(sample, instance=str(uuid4()))))
+    elif condition in ("stale", "clock"):
+        delta = -301 if condition == "stale" else 60
+        path.write_text(
+            json.dumps(dict(sample, sampled_at=(now + timedelta(seconds=delta)).isoformat()))
+        )
+    else:
+        (status / "worker.json").write_text(
+            json.dumps(dict(sample, state=condition, observed_at=now.isoformat()))
+        )
+    body = {"operation_id": uuid4().hex}
+    with site.client() as c:
+        assert c.get(BASE + "/availability").status_code == 401
+        report = c.get(BASE + "/availability", headers=auth).json()
+        assert report["state"] == ("unknown" if condition == "foreign" else condition)
+        assert c.get(BASE + "/status", headers=auth).status_code == 200
+        assert c.get(URL, headers=auth).status_code == 200
+        for action in ("backup", "key-enrollment", "restore"):
+            payload = (
+                dict(body, files=[{"name": "input.zip", "size": 256}])
+                if action == "restore"
+                else body
+            )
+            result = c.post(BASE + "/" + action, json=payload, headers=auth)
+            assert result.status_code == 503
+        assert not list((site.root / "requests").iterdir())
+        path.write_text(
+            json.dumps(dict(sample, sampled_at=(now + timedelta(seconds=2)).isoformat()))
+        )
+        assert c.post(BASE + "/backup", json=body, headers=auth).status_code == 202
+        path.unlink()
+        assert c.get(BASE + "/availability", headers=auth).json()["backup_state"] == "queued"
+        assert c.post(BASE + "/backup", json=body, headers=auth).status_code == 202
 
 
 def test_upload_replay_and_seal_have_one_immutable_scoped_queue_entry(restore_site):
@@ -188,6 +235,10 @@ def test_only_host_checked_preview_and_matching_confirmation_can_reach_executor(
         )
         status.write_bytes(wire.encode(current))
         assert c.get(job, headers=headers(site.verified())).json() == current
+        legacy = wire.encode(dict(current, code="restore_failed"))
+        status.write_bytes(legacy)
+        assert c.get(job, headers=headers(site.verified())).json() == current
+        assert status.read_bytes() == legacy
         current["result"]["temporary_key_removed"] = False
         status.write_bytes(wire.encode(current))
         assert c.get(job, headers=auth).status_code == 503

@@ -54,6 +54,7 @@ from app.db.models import (
     User,
 )
 from app.schemas.ledger import LedgerDirection
+from app.services.archive_time import zip_entry
 from app.services.contact_identity import contact_identity_components
 from app.services.event_dates import EventDateValue, date_value, event_date_fields
 from app.services.ledger import LedgerValidationError, derive_direction, validate_gift_value
@@ -428,21 +429,7 @@ def _utc_datetime(generated_at: datetime | None) -> datetime:
 
 
 def _zip_info(filename: str, generated_at: datetime) -> ZipInfo:
-    info = ZipInfo(
-        filename,
-        date_time=(
-            generated_at.year,
-            generated_at.month,
-            generated_at.day,
-            generated_at.hour,
-            generated_at.minute,
-            generated_at.second,
-        ),
-    )
-    info.compress_type = ZIP_DEFLATED
-    info.create_system = 3
-    info.external_attr = 0o600 << 16
-    return info
+    return zip_entry(filename, generated_at, mode=0o600, compression=ZIP_DEFLATED)
 
 
 # ---------------------------------------------------------------- 生成

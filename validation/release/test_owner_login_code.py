@@ -42,7 +42,7 @@ class Guide(unittest.TestCase):
                               side_effect=lambda name: installer_digest if name == archive.name else original(name)):
                 guide = owner_guide.render(PROJECT, URL, identity, owner_login=True)
         self.assertIn(installer_digest, guide)
-        for action in ("start", "status"):
+        for action in ("status", "review-queue"):
             self.assertIn(f"/root/.giftledger-maintenance/{PROJECT}/maintenance-install.pyz {action} --project {PROJECT}", guide)
         self.assertIn(URL + "/maintenance", guide)
         for action in ("上传旧钥匙登记", "生成新钥匙登记", "查看备份结果", "下载已核验的备份 ZIP",

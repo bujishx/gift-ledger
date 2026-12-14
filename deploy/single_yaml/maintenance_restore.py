@@ -3,7 +3,6 @@ import contextlib
 import hashlib
 import json
 import os
-from pathlib import Path
 import pkgutil
 import re
 import stat
@@ -11,10 +10,10 @@ from uuid import UUID, uuid4
 
 import backup_ops as ops
 import dsm_backup
-from dsm_events import adapter, io, observer, provider, target
+from dsm_events import adapter, io, observer, provider
 import owner_login_code as owner
 import restore_site
-from restore_input import require
+from restore_input import RecoveryError, require
 
 KEY_LABEL = "org.gift-ledger.maintenance-restore-operation"
 HINT = {"none": "start_new", "rejected": "retry_preflight", "preflight": "continue_preflight",
@@ -29,16 +28,7 @@ class Authority:
         self.manifest, self.key_operation = manifest, key_operation
         require(isinstance(approved_image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", approved_image),
                 "approved_restore_image_required")
-        binary = Path(owner.docker_args()[0])
-        self.package = None
-        if binary == Path("/var/packages/ContainerManager/target/usr/bin/docker"):
-            self.package = target.Package.discover(backup_events=True)
-            require(binary.resolve() == (self.package.target / "usr/bin/docker").resolve(), "restore_wrong_dsm_engine")
-        else:
-            require(binary == Path("/usr/bin/docker"), "restore_unknown_engine")
-            for part in [binary.resolve(), *binary.resolve().parents]:
-                info = part.stat()
-                require(info.st_uid == 0 and not info.st_mode & 0o022, "restore_engine_not_root_owned")
+        binary, self.package = dsm_backup.bound_engine(config)
         self.docker = ops.Docker(binary)
         self.host = dsm_backup.HostSite(self.docker, project, config["station"])
         self.host.service = "restore"
@@ -113,6 +103,14 @@ class Authority:
                 and proof["server_uuid"] == self.server_uuid and proof["url"] == self.site["origin"] + "/"
                 and all(ops.SHA.fullmatch(proof[name]) for name in ("identity_sha256", "leaf_pem_sha256", "root_pem_sha256")),
                 "restore_web_target_changed")
+
+    def check_control(self, profile, original):
+        try:
+            bound = dict(profile, instance_id=self.site["instance_id"])
+            dsm_backup.check_service_control(self.host, bound, self.package, original=original)
+        except dsm_backup.ControlPreflightError as exc:
+            # Before any stop request we can reject the approval and retire the temporary key.
+            raise RecoveryError(exc.code) from None
 
     def check_result(self, result, record, selected):
         self.check_target(result["target"])

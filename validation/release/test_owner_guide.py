@@ -1,9 +1,11 @@
 """Check the published instructions through their actual shell and prepare entry points."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -109,6 +111,16 @@ class OwnerGuideTests(unittest.TestCase):
         self.assertEqual(self.calls.read_text().splitlines()[-3:], ["run", "--rm", "backup"])
         self.assertFalse((self.root / "filter").exists())
 
+    def test_missing_dsm_engine_never_switches_manual_backup_to_compose(self):
+        with patch.object(owner_guide, "DSM_DOCKER", str(self.root / "absent")):
+            notes = owner_guide.render(PROJECT, URL, IDENTITY, project_dir=str(self.project_dir),
+                                       site_dir=str(self.station), config_file=str(self.config))
+        script = command(notes, "run --rm backup").replace("/etc.defaults/synoinfo.conf", str(self.root / "docker"))
+        result = subprocess.run(["/bin/sh", "-c", script], env=self.env, cwd=self.root, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Container Manager", result.stderr.decode())
+        self.assertFalse(self.calls.exists())
+
     def test_dsm_task_runs_isolated_program_from_this_projects_regular_prepare(self):
         dsm = self.root / "dsm-docker"
         dsm.write_text(DOCKER_STUB)
@@ -127,6 +139,42 @@ class OwnerGuideTests(unittest.TestCase):
         self.assertFalse(Path(executed).exists())
         self.assertIn("label=com.docker.compose.project=" + PROJECT, (self.root / "filter").read_text())
 
+    @unittest.skipUnless(shutil.which("sha256sum"), "DSM sha256sum required")
+    def test_dsm_boot_waits_for_prepare_and_rejects_changed_bytes_before_execution(self):
+        program = self.root / "maintenance-install.pyz"
+        program.write_text("import os,sys,pathlib\npathlib.Path(os.environ['TEST_CALL']).write_text('\\n'.join(sys.argv))\n")
+        digest = hashlib.sha256(program.read_bytes()).hexdigest()
+        docker = self.root / "docker"
+        docker.write_text("""#!/bin/sh
+set -eu
+test "$1" = --host && test "$2" = unix:///var/run/docker.sock || exit 93
+shift 2
+case "$1" in
+  ps) if ! test -f "$TEST_FILTER"; then touch "$TEST_FILTER"; exit 1; fi
+      echo "$TEST_IDS";;
+  inspect) echo "$TEST_STATION";;
+  cp) cp "$TEST_PROGRAM" "$3";;
+  *) exit 92;;
+esac
+""")
+        with patch.object(owner_guide, "DSM_DOCKER", str(docker)), \
+                patch.object(owner_guide, "shipped_digest", return_value=digest):
+            script = owner_guide.host_helper_command(PROJECT, URL, IDENTITY["instance_id"],
+                                                     program.name, "boot")
+        script = script.replace('$(id -u)', '0').replace('sleep 2', 'true')
+        script = script.replace("/usr/bin/python3", sys.executable)
+        env = dict(self.env, TEST_PROGRAM=str(program))
+        subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, check=True)
+        executed, *args = self.calls.read_text().splitlines()
+        self.assertFalse(Path(executed).exists())
+        self.assertEqual(args, ["boot", "--project", PROJECT, "--station", str(self.station),
+                                "--instance", IDENTITY["instance_id"], "--origin", URL])
+        self.calls.unlink()
+        program.write_text(program.read_text() + "# unexpected\n")
+        failed = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertFalse(self.calls.exists())
+
     def test_dsm_overview_and_upgrade_precede_the_installer(self):
         for tls in (IDENTITY["tls"], {}):
             with self.subTest(tls=tls), patch.object(owner_guide, "shipped_digest", return_value="ab" * 32):
@@ -141,7 +189,19 @@ class OwnerGuideTests(unittest.TestCase):
                 self.assertIn("已有任务无需重复创建", reminder)
                 self.assertIn("勿把安装命令填入开机任务", reminder)
                 self.assertIn('maintenance-install.pyz" install', setup)
-                self.assertEqual(setup.count(" start --project " + PROJECT), 1)
+                self.assertNotIn(" start --project " + PROJECT, setup)
+                self.assertIn("Ubuntu 独立巡检", setup)
+                for prefix in ("/var/lib/giftledger-maintenance/", "/etc/giftledger-maintenance/",
+                               "giftledger-health-", "giftledger-alert-maintenance-"):
+                    self.assertIn(prefix + PROJECT, setup)
+                self.assertIn("群晖和 Ubuntu 核对排队任务与重新绑定", setup)
+                for action in ("boot", "health", "rebind"):
+                    script = command(notes, '"$tmp/maintenance-install.pyz" ' + action)
+                    self.assertIn('sha256sum -c -', script)
+                    self.assertIn(IDENTITY["instance_id"], script)
+                    self.assertNotIn("/root/", script)
+                    self.assertNotIn('" install --project', script)
+                    subprocess.run(["/bin/sh", "-n"], input=script, text=True, check=True)
 
     def test_dsm_task_reminders_are_separate_lines_before_their_instructions(self):
         with patch.object(owner_guide, "shipped_digest", return_value="ab" * 32):

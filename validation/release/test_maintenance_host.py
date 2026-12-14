@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -264,7 +265,9 @@ class Dispatch(unittest.TestCase):
         store.digest = sha
         store.canonical = lambda m: json.dumps(m, sort_keys=True).encode()
         hashes = {k:sha(v) for k,v in raw.items()}
-        manifest = {"backup_operation_id": bundle_id, "files": hashes}
+        # Match the host worker's isolated import from the verified archive.
+        self.enter(patch.object(sys, "path", [str(script.parents[2] / "backend/app/services"), *sys.path]))
+        manifest = {"backup_operation_id": bundle_id, "files": hashes, "completed_at": "2026-12-13T16:03:05Z"}
         raw["BUNDLE.json"] = store.canonical(manifest)
         sums = dict(hashes, **{"BUNDLE.json":sha(raw["BUNDLE.json"])})
         raw["SHA256SUMS"] = "".join(v + "  " + k + "\n" for k,v in sorted(sums.items())).encode()
@@ -275,7 +278,14 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(out.stat().st_size, size)
         with zipfile.ZipFile(out) as archive:
             self.assertEqual({k:archive.read(k) for k in archive.namelist()}, raw)
+            self.assertEqual({i.date_time for i in archive.infolist()}, {(2026, 12, 14, 0, 3, 4)})
+            self.assertTrue(all(i.extra.startswith(b"UT") for i in archive.infolist()))
         initial = out.read_bytes()
+        host.publish_download(self.handles["status"], bundle, manifest, store)
+        self.assertEqual(out.read_bytes(), initial)
+        with self.assertRaisesRegex(host.HostError, "invalid_download_time"):
+            host.publish_download(self.handles["status"], bundle, dict(manifest, completed_at="bad"), store)
+        self.assertEqual(out.read_bytes(), initial)
         (bundle / "verify.json").write_bytes(b"changed")
         with self.assertRaises(host.HostError):
             host.publish_download(self.handles["status"], bundle, manifest, store)
@@ -337,6 +347,17 @@ class Dispatch(unittest.TestCase):
                 host.serve(self.state, 1, True)
         self.assertEqual(self.latest()["state"], "idle")
         self.assertTrue(self.marker.exists())
+
+    def test_control_failure_before_worker_does_not_leave_stuck_request(self):
+        self.submit()
+        error = ValueError("dsm_web_registration_sync_failed")
+        error.control_preflight_only = True
+        with patch.object(host, "preflight", return_value=(Mock(), None, Mock(side_effect=error))), \
+                patch.object(host, "queue_web_failure"):
+            self.assertEqual(host.serve(self.state, 1, True), 1)
+        self.assertEqual(self.latest()["state"], "failed")
+        self.assertEqual(self.latest()["code"], "dsm_web_registration_sync_failed")
+        self.assertFalse(self.marker.exists())
 
     def test_zero_exit_without_fresh_and_matching_evidence_never_succeeds(self):
         self.submit()

@@ -28,7 +28,7 @@ done
 示例 A　容器显示 /family-web-1 exited  192.168.1.20  8443  -> 443/tcp。它启动时还要用 8443，请另选端口。
 示例 B　两个列表都没有该地址的 8444，已有项目配置也没预留它。可以选 8444，再启动项目确认。列表只反映检查时刻。DSM 在 Container Manager → 项目 → YAML 配置 中也可查看尚未创建容器的项目。Ubuntu 检查准备保留的 Compose 文件。Docker 清单之外还可能有仅保存了 YAML 的项目和其他排程占用的端口。
 
-若出现“address already in use”或“port is already allocated”，重新检查端口并修改 YAML 顶部的 x-site-port。若显示“permission denied”、找不到命令或无法连接 Docker，先恢复检查条件。不能据此认定端口空闲。
+若出现“address already in use”或“port is already allocated”，新建站点时请核对空闲端口并修改 YAML 顶部的 site_port（旧版为 x-site-port）。原站升级先排查端口冲突，沿用原端口。若显示“permission denied”、找不到命令或无法连接 Docker，先恢复检查条件。不能据此认定端口空闲。
 
 2　Docker 无法创建 private 或 front 网络
 

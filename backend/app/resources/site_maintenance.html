@@ -91,6 +91,11 @@
       </div>
       <output id="owner-feedback" class="auth-hint" aria-live="polite"></output>
       <button class="outline full" type="button" id="retry-access" hidden>重新读取登录方式</button>
+      <div id="maintenance-warning" role="status" hidden>
+        <strong id="maintenance-reason"></strong>
+        <p id="maintenance-advice"></p>
+        <button id="refresh-listener" type="button" class="outline">重新检查维护服务</button>
+      </div>
       <div id="owner-overview" class="owner-panel" hidden>
         <div class="owner-heading"><div><h1>站点总览</h1><p id="overview-identity"></p></div>
           <button id="refresh-overview" type="button" class="outline">刷新状态</button></div>
@@ -204,8 +209,40 @@
       </template>
       <button id="download-backup" type="button" class="outline" hidden>下载已核验的备份 ZIP</button>
       </section>
-      <section id="account-shortcut" hidden><h2>协助找回业务账号</h2><p>只忘记登录名时可查找账号。重置业务密码前请核实本人。</p>
-        <div class="maintenance-actions"><button type="button" class="outline" data-jump="lookup">查看登录名</button><button type="button" class="outline" data-jump="reset">重置业务密码</button></div></section>
+      <section id="backup-check" hidden aria-labelledby="check-title">
+        <header class="key-status-heading">
+          <h2 id="check-title">核对备份与钥匙</h2>
+          <span class="check-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7v5c0 5 6 9 9 10 3-1 9-5 9-10V7zM8 12l3 3 5-6"/></svg>本机核对</span>
+        </header>
+        <p>文件只在本机解密和核对，不上传，也不改动账本。</p>
+        <button id="check-open" type="button" class="outline" aria-expanded="false" aria-controls="check-body">核对</button>
+        <div id="check-body" hidden>
+          <div class="check-pick">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8m-9 4h4"/></svg>
+            <div><strong>备份文件</strong><span id="check-files-label">ZIP 或完整的 5 个文件</span></div>
+            <input type="file" id="check-files" multiple hidden>
+            <button class="outline" type="button" id="check-pick-files" aria-label="选择备份文件" aria-describedby="check-files-label">选择</button>
+          </div>
+          <div class="check-pick">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 14a6 6 0 1 0-5-5L3 16v5h5v-3h3v-3z"/><circle cx="16.5" cy="7.5" r="1"/></svg>
+            <div><strong>备份原钥匙</strong><span id="check-key-label">.agekey 或 identity.txt</span></div>
+            <input type="file" id="check-key" hidden>
+            <button class="outline" type="button" id="check-pick-key" aria-label="选择备份原钥匙" aria-describedby="check-key-label">选择</button>
+          </div>
+          <div role="status" aria-live="polite" aria-atomic="true" id="check-status" hidden>
+            <strong id="check-message"></strong>
+            <dl class="key-facts" id="check-details" hidden>
+              <div><dt>来源站点</dt><dd id="check-project"></dd></div>
+              <div><dt>完成时间</dt><dd id="check-date"></dd></div>
+              <div><dt>备份编号</dt><dd id="check-id"></dd></div>
+            </dl>
+          </div>
+          <div class="maintenance-actions">
+            <button class="outline" type="button" id="check-close">收起</button>
+            <button class="primary" type="button" id="check-run" disabled>开始核对</button>
+          </div>
+        </div>
+      </section>
       <section id="site-restore" class="maintenance-section" hidden aria-labelledby="restore-title">
         <h2 id="restore-title">用旧备份恢复到本站</h2>
         <p>请在独立建立的空白站操作。先选择旧站的备份和当时对应的原钥匙，预检通过后再确认恢复。</p>
@@ -232,6 +269,8 @@
         </div>
       </section>
       <section id="signed-in-security" class="owner-security-card" hidden><h2>设置、找回或关闭站主密码</h2></section>
+      <section id="account-shortcut" hidden><h2>协助找回业务账号</h2><p>只忘记登录名时可查找账号。重置业务密码前请核实本人。</p>
+        <div class="maintenance-actions"><button type="button" class="outline" data-jump="lookup">查看登录名</button><button type="button" class="outline" data-jump="reset">重置业务密码</button></div></section>
       <section id="certificate-help" hidden><h2>证书与续签</h2><p>站点总览显示网站证书到期时间。手动续签和设置自动续签的管理员命令在本站维护说明中。</p><p id="site-guide-name"></p>
         <button type="button" class="outline" data-jump="overview">查看证书有效期</button></section>
         </div>

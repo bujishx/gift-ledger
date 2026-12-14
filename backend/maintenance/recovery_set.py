@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from zipfile import ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
+from app.services.archive_time import zip_entry
 from app.services.database_backup import (
     DatabaseBackupError,
     ParsedAdminBackup,
@@ -387,14 +388,6 @@ def _match_database(record: dict, provenance: dict, fingerprint: dict, parsed: P
         _fail("recovery_set_database_mismatch")
 
 
-def _zip_info(name: str) -> ZipInfo:
-    info = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-    info.compress_type = ZIP_STORED
-    info.create_system = 3
-    info.external_attr = (stat.S_IFREG | 0o600) << 16
-    return info
-
-
 def _publish(part: Path, target: Path) -> Path:
     _no_links(target)
     # link() is exclusive on both POSIX and NTFS: an existing target is never overwritten.
@@ -479,13 +472,16 @@ def build_recovery_set(
         if target.exists() or target.is_symlink():
             raise RecoverySetError("recovery_set_target_exists", "目标已存在，拒绝覆盖")
         part = _part(output_dir)
+        completed = normalized_record["completed_at"]
         with ZipFile(part, "w", compression=ZIP_STORED, allowZip64=True) as archive:
-            archive.writestr(_zip_info(MANIFEST_NAME), _json_bytes(manifest))
+            archive.writestr(zip_entry(MANIFEST_NAME, completed), _json_bytes(manifest))
             for name, data in json_files.items():
-                archive.writestr(_zip_info(name), data)
+                archive.writestr(zip_entry(name, completed), data)
             for name, source in sources.items():
                 _no_links(source)
-                with source.open("rb") as incoming, archive.open(_zip_info(name), "w") as outgoing:
+                entry = zip_entry(name, completed)
+                entry.file_size = files[name]["size"]
+                with source.open("rb") as incoming, archive.open(entry, "w") as outgoing:
                     _copy_bounded(incoming, outgoing, files[name]["size"])
         with part.open("r+b") as stream:
             os.fsync(stream.fileno())

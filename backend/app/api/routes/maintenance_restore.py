@@ -9,7 +9,12 @@ from fastapi.responses import JSONResponse
 
 from app.api.maintenance_access import HEADERS, require_owner_for_content
 from app.api.routes import maintenance_enrollment as enrollment
-from app.api.routes.site_maintenance import queue_status, submission_lock, unavailable
+from app.api.routes.site_maintenance import (
+    queue_status,
+    require_listener,
+    submission_lock,
+    unavailable,
+)
 from app.services import maintenance_enrollment_protocol as wire
 from app.services import maintenance_restore_protocol as restore
 
@@ -26,11 +31,13 @@ def conflict():
 
 
 @contextmanager
-def locked(request, content="application/json"):
+def locked(request, content="application/json", *, check_listener=True):
     sessions = require_owner_for_content(request, content)
     root = request.app.state.maintenance_root
     try:
         with submission_lock(root / "requests") as fd:
+            if check_listener and request.method == "POST":
+                require_listener(request)
             yield root, sessions.binding, fd
     except (OSError, TypeError, ValueError, KeyError) as exc:
         raise unavailable() from exc
@@ -348,7 +355,7 @@ async def cancel(request: Request, operation: str):
     require_owner_for_content(request, "application/json")
     if await enrollment.body(request, 64) != {}:
         raise reject()
-    with locked(request) as (root, binding, fd):
+    with locked(request, check_listener=False) as (root, binding, fd):
         current = state(root, binding, operation)
         if current["state"] == "uploading":
             os.rename("restore.upload", "restore.discard", src_dir_fd=fd, dst_dir_fd=fd)

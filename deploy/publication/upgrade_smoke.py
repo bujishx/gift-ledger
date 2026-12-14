@@ -16,7 +16,7 @@ import time
 from uuid import UUID
 
 from images import ROLES, local, render
-from smoke import wait_ready
+from smoke import runner_yaml, wait_ready
 
 
 def check(condition, message):
@@ -132,7 +132,7 @@ def upgrade(old_yaml):
         station = work / "site"
         station.mkdir()
         config = station / "docker-compose.yml"
-        config.write_bytes(old_yaml.read_bytes())
+        template = old_yaml.read_text()
         name = "giftledger-upgrade-" + secrets.token_hex(5)
         with socket.socket() as first, socket.socket() as second:
             first.bind(("127.0.0.1", 0))
@@ -146,6 +146,7 @@ def upgrade(old_yaml):
                                           "--volumes", "--remove-orphans"], env=env, check=True)
 
         def start():
+            config.write_text(runner_yaml(template, env))
             subprocess.run([*compose, "up", "-d"], env=env, check=True)
             roots = list((station / "data").glob(name + "-????????-本站根证书.cer"))
             check(len(roots) == 1, "Expected exactly one station root certificate")
@@ -168,7 +169,7 @@ def upgrade(old_yaml):
         check(site["project"] == name and site["origin"] == lan.origin, "Unexpected station binding")
         instance = str(UUID(site["instance_id"]))
 
-        config.write_text(render({role: local(role) for role in ROLES}))
+        template = render({role: local(role) for role in ROLES})
         check(start() == original_root, "Upgrade changed the station root certificate")
         check(lan.api("auth/login", credentials)["id"] == account, "Upgrade changed the account")
         verify_ledger(lan, expected)
