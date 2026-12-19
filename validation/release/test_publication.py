@@ -497,7 +497,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(api.uploads[: len(uploaded)], uploaded)
 
     def test_release_publishes_notes_below_install_links(self):
-        version = "v1.8.2.9"
+        version = "v1.8.2.10"
         path = self.work / "release"
         images.release_files(path, self.refs, "example/giftledger", version)
         api = FakeGitHub()

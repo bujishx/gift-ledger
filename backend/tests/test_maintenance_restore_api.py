@@ -242,3 +242,39 @@ def test_only_host_checked_preview_and_matching_confirmation_can_reach_executor(
         current["result"]["temporary_key_removed"] = False
         status.write_bytes(wire.encode(current))
         assert c.get(job, headers=auth).status_code == 503
+
+
+def test_restore_diagnostics_are_separate_bounded_and_site_scoped(restore_site):
+    site, record = restore_site
+    record.update(
+        operation_id=uuid4().hex,
+        state="needs_review",
+        code="maintenance_memory_headroom_low",
+        cleanup="needs_review",
+        cleanup_code="restore_operation_retains_temporary_key",
+    )
+    auth = headers(site.verified())
+    with site.client() as client:
+        path = site.root / "status/restore.json"
+        path.write_bytes(wire.encode(record))
+        assert client.get(URL, headers=auth).json() == record
+        assert client.get(URL + "/" + record["operation_id"], headers=auth).json() == record
+        for invalid in (
+            dict(cleanup_code="/private/path"),
+            dict(cleanup_code="a" * 101),
+            dict(cleanup_code=None),
+            dict(cleanup="completed"),
+            dict(state="failed"),
+            dict(instance_id=str(uuid4())),
+        ):
+            with pytest.raises(ValueError):
+                protocol.public(wire.encode(dict(record, **invalid)), site.store.binding)
+        record.pop("cleanup_code")
+        for cleanup in ("not_started", "completed"):
+            record.update(state="failed", cleanup=cleanup)
+            path.write_bytes(wire.encode(record))
+            assert client.get(URL, headers=auth).json() == record
+        record.pop("cleanup")
+        record.update(state="needs_review", code="restore_operation_retains_temporary_key")
+        path.write_bytes(wire.encode(record))
+        assert client.get(URL, headers=auth).json() == record

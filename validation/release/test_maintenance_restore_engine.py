@@ -51,6 +51,7 @@ class RestoreHost(unittest.TestCase):
         selected.backup = {"details": {"fingerprint": {"tables": {"gift_records": {"rows": 1}}}}}
         stack.enter_context(patch.object(restore_site, "RestoreInput", return_value=selected))
         self.job = stack.enter_context(patch.object(restore_site, "Job")).return_value
+        self.job.worker_phase = "responded"
         self.stop = stack.enter_context(patch.object(restore_site, "stop_original"))
         self.resume = stack.enter_context(patch.object(restore_site.ops, "restore_services"))
 
@@ -140,6 +141,18 @@ class RestoreHost(unittest.TestCase):
                     self.action(operation=op)
                 self.resume.assert_not_called()
                 self.auth.release_key.assert_not_called()
+
+    def test_worker_cleanup_failure_forbids_auto_resume_even_with_empty_proof(self):
+        op = self.eligible()
+        error = RecoveryError("empty_target_preserved")
+        error.before_writes = True
+        error.cleanup_error = restore_site.ops.BackupOpsError("docker_unavailable_or_timed_out")
+        self.job.run.side_effect = [{}, error]
+        with self.assertRaisesRegex(RecoveryError, "empty_target_preserved"):
+            self.action(operation=op)
+        self.assertEqual(self.action(status=True)["stage"], "applying")
+        self.resume.assert_not_called()
+        self.auth.release_key.assert_not_called()
 
     def test_proven_empty_error_can_restart_and_release_the_key(self):
         op = self.eligible()

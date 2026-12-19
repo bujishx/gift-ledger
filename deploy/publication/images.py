@@ -2,15 +2,17 @@
 
 import argparse
 import ast
+import base64
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("GIFTLEDGER_PUBLIC_SOURCE", HERE.parents[1])).resolve()
@@ -65,6 +67,37 @@ def render(refs):
     if "giftledger-candidate/" in result:
         raise ValueError("Unresolved Compose reference")
     return result
+
+
+def dsm_release(yaml, refs):
+    """Pin the helper from outside the editable YAML. The helper pins the template."""
+    marker = b"<!-- DSM_DEPLOY -->"
+    counts = [selected_file(f"deploy/publication/README.{lang}.md").count(marker) for lang in ("zh", "en")]
+    if counts == [0, 0] and not (ROOT / "deploy/single_yaml/dsm_deploy.py").exists():
+        return yaml.encode(), ""  # Reviewed releases predating the DSM installer.
+    if counts != [1, 1]:
+        raise ValueError("Each install guide must contain exactly one DSM deployment command")
+    source = selected_file("deploy/single_yaml/dsm_deploy.py")
+    pattern = re.compile(r'^(  site_(?:name|ip|port|url): +&\w+ +")[^"\n]*"$', re.MULTILINE)
+    masked, count = pattern.subn(lambda m: m[1] + '"', yaml)
+    if count != 4 or set(refs) != set(ROLES) or "\n# giftledger-dsm-v1\n" in yaml:
+        raise ValueError("Expected one unbundled release and exactly four settings")
+    template_hash = hashlib.sha256(masked.encode()).hexdigest()
+    source += f"\nmain(path, data, {template_hash!r}, {dict(sorted(refs.items()))!r})\n".encode()
+    payload = base64.b64encode(zlib.compress(source, 9))
+    block = b"".join(b"# " + payload[n:n + 100] + b"\n" for n in range(0, len(payload), 100))
+    fingerprint = hashlib.sha256(block).hexdigest()
+    command = """/usr/bin/python3 -IB -c '
+import base64,hashlib,sys,zlib
+from pathlib import Path
+path=Path(sys.argv[1])/"docker-compose.yml"
+if not path.is_file() or path.is_symlink() or path.stat().st_size>131072: sys.exit("Check docker-compose.yml")
+data=path.read_bytes()
+block=data.partition(b"\\n# giftledger-dsm-v1\\n")[2]
+if hashlib.sha256(block).hexdigest()!="PIN": sys.exit("YAML / DSM installer mismatch")
+exec(compile(zlib.decompress(base64.b64decode(b"".join(line[2:] for line in block.splitlines()),validate=True)),"dsm_deploy.py","exec"))
+' "/volume1/docker/gift-ledger-family" """.strip().replace("PIN", fingerprint)
+    return yaml.encode() + b"\n# giftledger-dsm-v1\n" + block, command
 
 
 def verify_layout(layout, role):
@@ -429,7 +462,7 @@ def release_files(out, refs, repository, version):
     yaml = yaml.replace(placeholder, f"io.giftledger.release-images: '{metadata}'")
     yaml = yaml.replace('GIFTLEDGER_BUILD_VERSION: "开发版"', f'GIFTLEDGER_BUILD_VERSION: "{version.removeprefix("v")}"')
     out.mkdir(parents=True, exist_ok=False)
-    yaml_bytes = yaml.encode()
+    yaml_bytes, dsm_command = dsm_release(yaml, refs)
     (out / "docker-compose.yml").write_bytes(yaml_bytes)
     if has_network_guide():
         (out / NETWORK_ASSET).write_bytes(selected_file(NETWORK_SOURCE))
@@ -441,6 +474,7 @@ def release_files(out, refs, repository, version):
             selected_file(f"deploy/publication/README.{lang}.md")
             .decode()
             .replace("{GITHUB_REPOSITORY}", repository)
+            .replace("<!-- DSM_DEPLOY -->", "```sh\n" + dsm_command + "\n```")
         )
         page = page.replace(
             "/releases/latest/download/", "/releases/download/" + version + "/"

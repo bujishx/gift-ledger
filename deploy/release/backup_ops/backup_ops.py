@@ -967,14 +967,75 @@ def installation_notes(profile_path, profile):
     )
 
 
-def private_worker_resources():
-    """Bound a single job's private memory while keeping headroom for the host and MySQL."""
+def _low_watermark_kib():
+    """Sum the low watermark of every zone, including empty zones, in host pages."""
+    page = os.sysconf("SC_PAGE_SIZE")
+    if page < 1024 or page & (page - 1):
+        raise ValueError
+    zones = {}
+    zone = None
+    with open("/proc/zoneinfo", encoding="ascii") as source:
+        for line in source:
+            fields = line.split()
+            if fields[:1] == ["Node"]:
+                match = re.fullmatch(r"Node\s+(\d+),\s+zone\s+(\S+)", line.strip())
+                if not match or match.groups() in zones:
+                    raise ValueError
+                zone = match.groups()
+                zones[zone] = None
+            elif fields[:1] == ["low"]:
+                if zone is None or zones[zone] is not None or len(fields) != 2 or not fields[1].isdigit():
+                    raise ValueError
+                zones[zone] = int(fields[1])
+    if not zones or None in zones.values() or not any(zones.values()):
+        raise ValueError
+    return sum(zones.values()) * (page // 1024)
+
+
+def _available_memory_mib():
+    """Use the kernel's value when supplied, even if it is zero. Never count swap."""
+    wanted = {"MemAvailable", "MemTotal", "MemFree", "Inactive(file)", "Cached", "Shmem", "Dirty", "Writeback"}
+    values = {}
     try:
         with open("/proc/meminfo", encoding="ascii") as meminfo:
-            line = next(line for line in meminfo if line.startswith("MemAvailable:"))
-        available = int(line.split()[1]) // 1024
-    except (OSError, StopIteration, ValueError, IndexError):
+            for line in meminfo:
+                key, separator, raw = line.partition(":")
+                if line.lstrip().startswith("MemAvailable") and (key != "MemAvailable" or not separator):
+                    raise ValueError
+                if key in wanted:
+                    if key in values:
+                        raise ValueError
+                    values[key] = raw.strip()
+
+        def kib(key):
+            match = re.fullmatch(r"(\d+)\s+kB", values[key])
+            if not match:
+                raise ValueError
+            return int(match[1])
+
+        if "MemAvailable" in values:
+            available = kib("MemAvailable")
+            if "MemTotal" in values and available > kib("MemTotal"):
+                raise ValueError
+        else:
+            # Older DSM kernels. Discount inactive file cache heavily and exclude
+            # shared/dirty pages. Do not credit active files, buffers or slab.
+            total, free = kib("MemTotal"), kib("MemFree")
+            inactive, cached, shared = kib("Inactive(file)"), kib("Cached"), kib("Shmem")
+            dirty = sum(kib(k) for k in ("Dirty", "Writeback") if k in values)
+            low = _low_watermark_kib()
+            if not total or max(free + inactive, free + cached, shared, dirty, low) > total:
+                raise ValueError
+            reclaim = max(0, min(inactive, cached - shared) - dirty)
+            available = max(0, free + reclaim // 2 - low)
+        return available // 1024
+    except (OSError, KeyError, ValueError, OverflowError):
         raise BackupOpsError("maintenance_memory_unavailable") from None
+
+
+def private_worker_resources():
+    """Bound a single job's private memory while keeping headroom for the host and MySQL."""
+    available = _available_memory_mib()
     reserve = max(256, available // 3)
     scratch = min(1536, available - reserve - 192)
     require(scratch >= 64, "maintenance_memory_headroom_low")

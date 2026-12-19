@@ -2,7 +2,7 @@
 # 建站前先查看同一发行页的《安装前检查端口与网络》（Install-network.zh.txt）。
 # 同一台主机再建独立站时，请另取项目名、另选空闲 HTTPS 端口、另建专用空文件夹。局域网 IP 可以相同。
 # 群晖用户可在 File Station 新建文件夹，例如 docker/gift-ledger-family，把本文件放进去。
-# 在 Container Manager → 项目 → 新增 中填写项目名、选择该文件夹，并使用已有 YAML。
+# 群晖推荐在同版 Install.zh.md 复制安装或升级命令。网页方式可在 Container Manager → 项目 → 新增 中使用已有 YAML，二选一。
 # 安装后到站点目录的 data/ 取「项目名-实例短号-本站维护说明.txt」，备份在 backups/。
 
 

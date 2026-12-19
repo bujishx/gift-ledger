@@ -31,6 +31,7 @@ def pin_restore_inputs(root):
 class Job:
     def __init__(self, docker, profile, record):
         self.docker, self.profile, self.record = docker, profile, record
+        self.worker_phase = "unknown"
         self.op = record["operation"]
         self.name = profile["project"] + "-restore-" + self.op
         self.folder = ops.mkdir(Path(profile.get("state_dir", site.STATE)) / "restores" / self.op)
@@ -48,16 +49,23 @@ class Job:
         site.check_mounts(item["mounts"], self.mounts, {"/tmp", "/var/lib/mysql"})
         return item
 
+    def workers(self):
+        return self.docker.call("ps", "-a", "--no-trunc", "--filter", "label=org.gift-ledger.backup-session=" + self.op,
+                                "--filter", "label=com.docker.compose.project=" + self.profile["project"],
+                                "--format", "{{.ID}}").splitlines()
+
     def run(self, action):
         # On restart, a previous worker may have finished without its caller.
         # Its private operation journal decides whether SQL can ever be replayed.
         d, p = self.docker, self.profile
-        old = d.call("ps", "-a", "--no-trunc", "--filter", "label=org.gift-ledger.backup-session=" + self.op,
-                     "--filter", "label=com.docker.compose.project=" + p["project"], "--format", "{{.ID}}").splitlines()
+        self.worker_phase = "unknown"
+        old = self.workers()
         require(len(old) <= 1, "ambiguous_restore_worker")
         if old:
             require(not self.owned(old[0])["running"], "restore_worker_still_active")
             d.call("rm", old[0])
+        else:
+            self.worker_phase = "before_create"
         args = ["create", "--name", self.name, "--label", "com.docker.compose.project=" + p["project"],
                 "--label", "org.gift-ledger.backup-session=" + self.op, "--pull", "never", "--network", "none",
                 "--read-only", *ops.private_worker_resources(), "--restart", "no", "--user", "0:0", "--cap-drop", "ALL",
@@ -70,11 +78,21 @@ class Job:
             args.extend(["--mount", site.mount_argument(target, binding)])
         args.extend(["--entrypoint", "/opt/venv/bin/python3.12", p["maintenance_image"],
                      "/opt/gift-ledger-install/restore_worker.py", action, self.record["backup_id"], self.op])
-        identifier = d.call(*args)
+        self.worker_phase = "creating"
+        try:
+            identifier = d.call(*args)
+        except ops.BackupOpsError as error:
+            # A timeout may still leave a create in flight. Never infer absence from it.
+            if not old and error.code == "docker_command_failed":
+                self.worker_phase = "create_refused"
+            raise
         require(ops.SHA.fullmatch(identifier) and self.owned(identifier)["status"] == "created", "restore_worker_unbound")
+        self.worker_phase = "starting"
+        primary = None
         try:
             proof = json.loads(d.call("start", "--attach", identifier, timeout=2400))
             require(self.owned(identifier)["exit_code"] == 0, "restore_worker_aborted")
+            self.worker_phase = "responded"
             if proof.get("ok") is not True:
                 code = proof.get("code")
                 error = RecoveryError(code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_-]{1,100}", code)
@@ -82,9 +100,18 @@ class Job:
                 error.before_writes = proof.get("before_writes") is True
                 raise error
             return proof["result"]
+        except Exception as error:
+            primary = error
+            raise
         finally:
-            if not self.owned(identifier)["running"]:
-                d.call("rm", identifier)
+            try:
+                if not self.owned(identifier)["running"]:
+                    d.call("rm", identifier)
+            except Exception as cleanup_error:
+                self.worker_phase = "unknown"
+                if primary is None:
+                    raise
+                primary.cleanup_error = cleanup_error
 
 
 def remove_transfer_key(docker, project, *, expected_key_operation=None):
@@ -211,7 +238,8 @@ def run_bound(bindings, docker, project, backup_id, identity_role, state, inputs
         if authority:
             require(selected.bundle_hash == authority.manifest, "restore_web_manifest_changed")
             authority.check_key()
-        if record is None or record["stage"] == "rejected":
+        fresh = record is None or record["stage"] == "rejected"
+        if fresh:
             original = bindings.services(profile, docker)
             bindings.check_run(profile, docker, original, identity_role=identity_role)
             record = {"project": project, "operation": uuid4().hex, "backup_id": backup_id,
@@ -228,17 +256,36 @@ def run_bound(bindings, docker, project, backup_id, identity_role, state, inputs
 
         job = Job(docker, profile, record)
         bindings.check_run(profile, docker, record["original"], identity_role=identity_role)
+
+        def reject_preflight(error):
+            # Preserve the primary diagnostic even when a journal or key check fails.
+            try:
+                if authority:
+                    current = ops.read_json(journal)
+                    require(current == record, "restore_web_job_changed")
+                    authority.check_record(current, backup_id)
+                    authority.check_key(idle=True)
+                    if job.worker_phase in ("before_create", "create_refused"):
+                        require(not job.workers(), "restore_worker_not_retired")
+                record["stage"] = "rejected"
+                ops.save_json(journal, record)
+                release_key()
+            except Exception as cleanup_error:
+                error.cleanup_error = cleanup_error
+
         if record["stage"] == "preflight":
             try:
                 approval = job.run("preflight")
                 if authority:
                     authority.check_target(approval["target"])
                     authority.check_control(profile, record["original"])
-            except RecoveryError as error:
-                if error.code != "restore_worker_still_active":
-                    record["stage"] = "rejected"
-                    ops.save_json(journal, record)
-                    release_key()
+            except (RecoveryError, ops.BackupOpsError) as error:
+                if (authority and check_only and fresh and identity_role == "restore_identity"
+                        and job.worker_phase in ("before_create", "create_refused")):
+                    reject_preflight(error)
+                elif (isinstance(error, RecoveryError) and error.code != "restore_worker_still_active"
+                      and (not authority or job.worker_phase == "responded")):
+                    reject_preflight(error)
                 raise
             record.update(target=approval["target"], stage="eligible")
             ops.save_json(journal, record)
@@ -252,11 +299,9 @@ def run_bound(bindings, docker, project, backup_id, identity_role, state, inputs
                 if authority:
                     authority.check_control(profile, record["original"])
             except RecoveryError as error:
-                if authority and error.code != "restore_worker_still_active":
+                if authority and error.code != "restore_worker_still_active" and job.worker_phase == "responded":
                     # No stop or SQL has been requested. A changed target invalidates this approval.
-                    record["stage"] = "rejected"
-                    ops.save_json(journal, record)
-                    release_key()
+                    reject_preflight(error)
                 raise
         if authority:
             authority.check_target(record["target"])
@@ -294,7 +339,8 @@ def run_bound(bindings, docker, project, backup_id, identity_role, state, inputs
                 try:
                     result = job.run("verify" if verify_interrupted else "apply")
                 except RecoveryError as error:
-                    if getattr(error, "before_writes", False) and not verify_interrupted:
+                    if (getattr(error, "before_writes", False) and not verify_interrupted
+                            and getattr(error, "cleanup_error", None) is None):
                         if authority:
                             record["empty_release"] = True
                             ops.save_json(journal, record)

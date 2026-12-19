@@ -580,7 +580,8 @@ def outcomes(root):
         if path.exists():
             row = json.loads(path.read_bytes())
             public = row.get("public", row)
-            info[role] = {k: public[k] for k in ("operation_id","state","code","backup_id") if k in public}
+            keys = ("operation_id", "state", "code", "backup_id", "cleanup", "cleanup_code")
+            info[role] = {k: public[k] for k in keys if k in public}
     return info
 
 

@@ -191,7 +191,7 @@ async function readOrStartBackup(backup, initial = false) {
     const capacity = {
       backup_private_workspace_too_small: "本机可用于私密备份的内存不足。请在内存较空闲时重试，或增加内存。",
       maintenance_memory_headroom_low: "可用内存不足，服务器已为记账和数据库保留空间。请在内存较空闲时重试。",
-      maintenance_memory_unavailable: "无法读取服务器可用内存，请先检查服务器状态。",
+      maintenance_memory_unavailable: "无法可靠估算可用内存。请检查服务器能否读取内存统计和内存区域水位。",
       backup_destination_space_low: "备份所在存储卷的可用空间不足。请先腾出空间，再提交备份。",
       insufficient_disk_space: "备份所在存储卷的可用空间不足。请先腾出空间，再提交备份。",
     };
@@ -631,6 +631,10 @@ function showAvailability(health) {
   reason.textContent = reasons[health.state] || "暂时无法核实维护服务状态";
   const last = health.sampled_at ? "上次采样成功时间 " + new Date(health.sampled_at).toLocaleString("zh-CN", {hour12:false}) + "。" : "";
   const queue = health.backup_state === "queued" ? "原备份仍在排队，尚未执行，请勿重复提交。" : "";
+  if (health.state === "review") {
+    advice.textContent = last + queue + "有任务尚未核对，已暂停新备份、钥匙登记和恢复。请查看原任务的提示，按《本站维护说明》在服务器核对原编号。请勿重复提交。";
+    return;
+  }
   advice.textContent = health.state === "checking" ? "" : last + queue +
     "已暂停新备份、钥匙登记和恢复。可以查询原任务。若刚开机或有任务正在运行，请稍后复查。持续异常时，请按《本站维护说明》检查开机任务与维护服务。";
 }

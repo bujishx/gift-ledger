@@ -1100,14 +1100,21 @@ def worker_state(handles, cfg, state):
 
 
 @contextlib.contextmanager
-def listening(cfg, report):
+def listening(cfg, report, review_exit):
+    final_state = "offline"
+
+    def pause_for_review():
+        nonlocal final_state
+        final_state = "review"
+        return review_exit
+
     with ipc_handles(cfg) as handles:
         try:
-            yield handles
+            yield handles, pause_for_review
         finally:
             if report:
                 with contextlib.suppress(OSError):
-                    worker_state(handles, cfg, "offline")
+                    worker_state(handles, cfg, final_state)
 
 
 def serve(state, wait, once, expected_station=None, key_enrollment=False, key_image=None, web_restore=False,
@@ -1125,7 +1132,7 @@ def serve(state, wait, once, expected_station=None, key_enrollment=False, key_im
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise HostError("host_worker_busy") from exc
-        with listening(cfg, persistent and key_enrollment) as handles:
+        with listening(cfg, persistent and key_enrollment, review_exit) as (handles, pause_for_review):
             latest = json.loads((state / "result.json").read_text(encoding="utf-8"))
             if latest["state"] == "running":
                 latest = result(cfg, latest["operation_id"], "needs_review", "host_worker_interrupted")
@@ -1140,7 +1147,7 @@ def serve(state, wait, once, expected_station=None, key_enrollment=False, key_im
                     print("中断的备份请求缺少可信邮件回执，请核对维护页。", file=sys.stderr)
             save(state, handles, latest)
             if latest["state"] == "needs_review":
-                return review_exit
+                return pause_for_review()
             if key_enrollment:
                 require(expected_station is None or str(absolute(expected_station)) == cfg["station"],
                         "station_directory_mismatch")
@@ -1176,7 +1183,7 @@ def serve(state, wait, once, expected_station=None, key_enrollment=False, key_im
                     next_sample = time.monotonic() + 120
                 if web_restore:
                     if recovery["public"]["state"] == "needs_review":
-                        return review_exit
+                        return pause_for_review()
                     if restore.tick(host, state, handles, cfg, recovery, archive, key_image):
                         next_sample = 0.0
                         if once and recovery["public"]["state"] in restore.TERMINAL:
@@ -1190,7 +1197,7 @@ def serve(state, wait, once, expected_station=None, key_enrollment=False, key_im
                         continue
                 if key_enrollment:
                     if record["public"]["state"] == "needs_review":
-                        return review_exit
+                        return pause_for_review()
                     if enroll.tick(host, state, handles, cfg, record, archive, key_image):
                         next_sample = 0.0
                         if once:
@@ -1201,7 +1208,7 @@ def serve(state, wait, once, expected_station=None, key_enrollment=False, key_im
                     operation = request_id(handles["requests"])
                 except HostError as exc:
                     save(state, handles, result(cfg, None, "needs_review", machine_code(exc, "invalid_request")))
-                    return review_exit
+                    return pause_for_review()
                 if operation is None:
                     time.sleep(0.25)
                     continue
@@ -1211,7 +1218,7 @@ def serve(state, wait, once, expected_station=None, key_enrollment=False, key_im
                 latest = consume(state, cfg, handles, operation, expected_station, key_image)
                 next_sample = 0.0
                 if latest["state"] == "needs_review":
-                    return review_exit
+                    return pause_for_review()
                 retire_marker(handles["requests"], operation)
                 if once:
                     return 0 if latest["state"] == "succeeded" else 1

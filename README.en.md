@@ -9,7 +9,23 @@ Before installation, check the TCP port and Docker subnets on the intended serve
 Download the [docker-compose.yml](https://github.com/bujishx/gift-ledger/releases/latest/download/docker-compose.yml) into a dedicated empty folder. Under `x-settings`, edit only the text inside the double quotes. Keep the indentation and the names after `&`. Set the project name (`site_name`), LAN IP (`site_ip`) and an available HTTPS port (`site_port`). Leave `site_url` as `""` for LAN-only use. For online installations the server must be able to pull the pinned images. For an offline candidate, verify and import the supplied images according to the package instructions and use the YAML supplied in that same package.
 
 - **Ubuntu** Check that `site_name` matches the project name. With Docker Engine and the Compose plugin installed, run `docker compose up -d` in that folder.
-- **Synology** In File Station, create a dedicated empty folder such as `/volume1/docker/gift-ledger-family` and put the YAML there. In Container Manager, open **Project → Create**, enter a project name, select that folder and use its existing YAML. You can choose the folder name. Set `site_name` to match the Synology project name.
+- **Synology** Put the edited `docker-compose.yml` in a dedicated folder such as `/volume1/docker/gift-ledger-family`. Choose one installation method.
+
+### Install or upgrade on Synology
+
+Use the Synology command in **Install.en.md from the same release**. It registers the project in Container Manager, checks container identities before startup, verifies the website and installs web maintenance. Use a dedicated directory that only trusted administrators can modify.
+
+For a new site, use an empty folder. Skip project creation in the GUI. For upgrades, pause writes, verify and save a full backup off the NAS, retain the original key separately and save the old YAML. Finish any maintenance tasks first. Replace the YAML in the original directory, preserving all four settings. Check the site and backup IDs before typing the project name to confirm brief downtime. Resolve unhealthy services or missing maintenance bindings before upgrading.
+
+Run `sudo -i` in a DSM terminal. Copy the entire block from the matching release guide. Change only the example directory on the last line. The command verifies the embedded installer and the YAML template before use.
+
+[Release files](https://github.com/bujishx/gift-ledger/releases/latest)
+
+After success, skip the separate maintenance installation below. Configure or update the DSM startup and monitoring tasks. If interrupted, preserve the directory and backup and check this project's build log before taking further action.
+
+**GUI alternative.** For a new site, use Container Manager → Project → Create. Select the folder and its existing YAML and use the same project name as `site_name`. Then install web maintenance separately.
+
+**Unexpected stop notification.** The one-time jobs `prepare` and `initialize` prepare site files and initialize or migrate the database. Keep both stopped containers if the latest build succeeded, both jobs exited with code 0 without an out-of-memory termination, all three long-running services are healthy and the LAN maintenance page opens. Investigate missing evidence, nonzero exits, repeated restarts or unhealthy services. Keep DSM alerts enabled.
 
 For a second independent site on the same host, choose a different project name, another available HTTPS port and a separate empty folder. Both sites can use the same LAN IP. By default each site's data and backups are stored under its own folder.
 
@@ -55,11 +71,17 @@ You can also read the notes on the server. **Avoid downloading or sharing the en
 
 ### Enable maintenance and open the site
 
-**After installation and each version upgrade**, open the newly generated maintenance notes. Run the full installation command under “安装或升级本站网页维护服务（首次安装及版本升级后执行）” in an administrator terminal on the server. Wait for “本站维护服务已就绪” and check the version on the LAN maintenance page. Ubuntu enables startup at boot automatically.
+**For Ubuntu and Synology GUI installations**, after installation or upgrade, open the newly generated maintenance notes. Run the full installation command under “安装或升级本站网页维护服务（首次安装及版本升级后执行）” in an administrator terminal on the server. Wait for “本站维护服务已就绪” and check the version on the LAN maintenance page. Ubuntu enables startup at boot automatically.
 
 Ubuntu stores private maintenance state under `/var/lib/giftledger-maintenance`. An independent systemd timer checks it every five minutes and reports failures to the local journal and console. Startup restores missing program files only after verification. Follow the site notes to review a lost binding or a pending request.
 
-**On Synology DSM, we recommend four root tasks per site.** Start maintenance at boot, check the worker independently every five minutes, check the certificate daily and run the weekly backup reminder after testing delivery. Replace both the boot and health scripts from the newly generated site notes after every upgrade. Enable DSM task failure notifications and keep the exited prepare container. Reminders do not create backups.
+**Synology DSM requires a boot task to start web maintenance automatically after a reboot.** Set up tasks for this site in Control Panel → Task Scheduler. Run each task as root.
+
+- **Required for automatic startup.** Select the boot event and paste the complete `boot` script from the site maintenance notes. Keep the `install` command for installation and upgrades. Without a boot task, start maintenance manually after each reboot before using the website to back up, register a key, or restore.
+- **Strongly recommended.** Run the independent health check every five minutes. It reports problems and cannot start the service. Schedule a separate daily certificate check to renew the website certificate when 30 days or less remain.
+- **Optional.** Configure a recipient and test delivery before scheduling weekly backup reminders. Reminders do not create backups.
+
+After every upgrade, replace the boot and health scripts with the complete scripts from the new site notes. Enable DSM failure notifications for both tasks and keep the exited `prepare` container.
 
 DSM stores private maintenance state on the site's data volume. When observations expire, review pending jobs and boot task output before attempting recovery. New backup, key enrollment and restore requests are paused while the worker cannot be verified. Keep the previous files and receipts intact.
 

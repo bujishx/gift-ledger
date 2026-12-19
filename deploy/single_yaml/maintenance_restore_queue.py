@@ -29,8 +29,12 @@ def require(test, code):
         raise ValueError(code)
 
 
-def write(host, state, handles, record):
+def write(host, state, handles, record, *, retire=False):
     host.atomic_file(state / "web-restore.json", wire.encode(record), 0o600)
+    if retire:
+        # Keep the durable decision for crash recovery, but do not publish a
+        # final receipt by operation ID until the submission has been retired.
+        retire_submission(host, handles, record["public"]["operation_id"])
     publish(host, state, handles, record["public"])
 
 
@@ -129,10 +133,11 @@ class Task:
 
     def set(self, phase, **fields):
         # A successful review replaces the prior diagnostic in both published receipts.
-        self.public.pop("code", None)
+        for name in ("code", "cleanup", "cleanup_code", "result"):
+            self.public.pop(name, None)
         self.public["state"] = phase
         self.public.update(fields)
-        write(self.host, self.state, self.handles, self.record)
+        write(self.host, self.state, self.handles, self.record, retire=phase in TERMINAL)
 
     def check_input(self):
         with self.host.directories(self.input) as root:
@@ -171,6 +176,8 @@ class Task:
             journal = helper.state / "restore.json"
             if journal.exists():
                 require(self.archive.ops.read_json(journal)["stage"] == "rejected", "target_has_another_restore")
+            # Fail before staging or requesting a key. Job.run samples again at create time.
+            self.archive.ops.private_worker_resources()
             self.stage(helper)
             self.exchange.mkdir(mode=0o700)
             self.host.sync_dir(self.state)
@@ -271,9 +278,10 @@ class Task:
 
     def finish(self, phase, **fields):
         self.cleanup()
+        if phase == "failed":
+            fields["cleanup"] = "completed" if self.record.get("key_started") else "not_started"
         self.public.pop("target", None)
         self.set(phase, **fields)
-        retire_submission(self.host, self.handles, self.op)
 
     def apply(self):
         proof = self.run_engine("apply")
@@ -345,6 +353,14 @@ def tick(host, state, handles, cfg, record, archive, image):
         task.preview()
     except Exception as exc:
         code = host.machine_code(exc, "restore_failed")
+
+        def pending(error):
+            task.set("needs_review", code=code, cleanup="needs_review",
+                     cleanup_code=host.machine_code(error, "restore_cleanup_requires_review"))
+
+        if getattr(exc, "cleanup_error", None) is not None:
+            pending(exc.cleanup_error)
+            return True
         try:
             if task.public["state"] == "applying" and task.engine_rejected():
                 task.finish("failed", code=code)
@@ -355,7 +371,7 @@ def tick(host, state, handles, cfg, record, archive, image):
                     task.run_engine("cancel")
                 task.finish("cancelled" if code == "restore_key_cancelled" else "failed", code=code)
         except Exception as cleanup_error:
-            task.set("needs_review", code=host.machine_code(cleanup_error, "restore_cleanup_requires_review"))
+            pending(cleanup_error)
     return True
 
 

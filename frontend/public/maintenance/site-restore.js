@@ -16,7 +16,7 @@ const notes = {
   failed:"本次恢复未完成，请按本站维护说明查看原因。",
   cancelled:"本次恢复已取消。",
   expired:"本次恢复已到期。可以重新选择旧备份和原钥匙。",
-  needs_review:"本次恢复需要站主在服务器核对。请保留原备份，并按本站维护说明查看。",
+  needs_review:"本次恢复需要站主核对。请保留原备份和原钥匙，暂勿重复提交。",
 };
 let owner, current, controller, busy = false, candidate, sentPacket, confirmed;
 
@@ -91,13 +91,32 @@ function show(data) {
     clearFiles();
   }
   if (["failed","needs_review"].includes(data.state) && data.code) {
-    const capacity = {
-      restore_private_workspace_too_small: "恢复所需的私密工作内存不足。请在内存较空闲时重试，或使用内存更大的独立空站。",
-      maintenance_memory_headroom_low: "可用内存不足。请在内存较空闲时重试，或使用内存更大的独立空站。",
-      maintenance_memory_unavailable: "无法读取目标站服务器的可用内存，请先检查服务器状态。",
+    const reasons = {
+      restore_private_workspace_too_small: "恢复所需的私密工作内存不足。",
+      maintenance_memory_headroom_low: "为数据库和记账服务保留空间后，可用内存不足。",
+      maintenance_memory_unavailable: "无法可靠估算可用内存。请检查服务器能否读取内存统计和内存区域水位。",
       restore_destination_space_low: "目标站数据卷的可用空间不足。请腾出空间，或选择容量更大的独立空站。",
+      docker_command_failed: "服务器未能完成容器操作，请检查容器服务和运行记录。",
+      docker_unavailable_or_timed_out: "容器服务无响应或操作超时，暂时无法确认执行结果。",
+      restore_operation_retains_temporary_key: "恢复任务尚未收尾，服务器保留了临时钥匙。",
+      restore_worker_still_active: "原恢复容器仍在运行。",
+      restore_worker_not_retired: "仍有本次恢复的容器，已暂停清理。",
+      restore_temporary_key_not_owned: "临时钥匙不属于本次恢复，已暂停清理。",
+      restore_key_volume_still_in_use: "临时钥匙仍有容器引用，已暂停清理。",
+      restore_web_job_changed: "原任务的记录已变化，已暂停清理。",
+      restore_temporary_key_cleanup_pending: "尚未确认临时钥匙已清除。",
+      temporary_restore_key_cleanup_pending: "尚未确认临时钥匙已清除。",
     };
-    lines.push(owner.serviceControlIssue?.(data.code) || capacity[data.code] || "原因 " + data.code);
+    const explain = code => Object.hasOwn(reasons,code) ? reasons[code] : "错误代码 " + code;
+    lines.push(owner.serviceControlIssue?.(data.code) || explain(data.code));
+    if (data.cleanup === "not_started") lines.push("服务器尚未接收本次恢复钥匙。");
+    if (data.cleanup === "completed") lines.push("本次恢复的临时钥匙和临时资料已清理。");
+    if (data.state === "needs_review") {
+      if (data.cleanup_code) lines.push("清理未完成。" + explain(data.cleanup_code));
+      lines.push("请按《本站维护说明》在服务器核对下方原任务，勿手动删除临时卷。");
+    } else if (["maintenance_memory_headroom_low","restore_private_workspace_too_small"].includes(data.code)) {
+      lines.push("请在内存较空闲时重新预检，或使用内存更大的独立空站。");
+    }
   }
   if (data.operation_id) lines.push("恢复任务 " + data.operation_id);
   el("feedback").textContent = lines.join("\n");

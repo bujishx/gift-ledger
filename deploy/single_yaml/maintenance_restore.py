@@ -75,8 +75,11 @@ class Authority:
                 and labels.get(KEY_LABEL) == self.key_operation, "restore_temporary_key_not_owned")
         return name
 
-    def check_key(self):
-        require(self.temporary_key() is not None, "restore_temporary_key_required")
+    def check_key(self, *, idle=False):
+        name = self.temporary_key()
+        require(name is not None, "restore_temporary_key_required")
+        if idle:
+            require(not self.docker.call("ps", "-aq", "--filter", "volume=" + name), "restore_key_volume_still_in_use")
 
     def release_key(self):
         if self.temporary_key() is None:

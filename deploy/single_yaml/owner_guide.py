@@ -137,36 +137,44 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
                       f"如何彻底删除本站    data/{GUIDES}/{deletion_guide}")
     if owner_login:
         installed = quote(f"/root/.giftledger-maintenance/{project}/maintenance-install.pyz")
-        tasks = ["① 网页维护服务，每次开机执行，确保重启后能使用维护页。"]
+        tasks = [
+            "①【自动启动必设】网页维护服务，每次开机执行 boot 脚本。",
+            "②【强烈建议】独立巡检，每 5 分钟检查并报告异常，不负责启动维护服务。",
+        ]
         if root_sha:
-            tasks.append("② 网站证书自动续签，每天检查一次，剩余 30 天或更短时续签。")
-        tasks.append(("③" if root_sha else "②") + " 整站备份邮件提醒，每周执行一次。请先绑定收件人并确认收到测试邮件。")
-        tasks.append(("④" if root_sha else "③") + " 独立巡检，每 5 分钟执行一次，异常时由 DSM 通知。")
-        paragraphs.insert(1, "★ 群晖站主必读\n建议在 DSM 的“控制面板 → 任务计划”为本站设置以下"
-                          + ("四个" if root_sha else "三个") + "任务，用户均选 root。\n"
+            tasks.append("③【强烈建议】网站证书自动续签，每天检查一次，剩余 30 天或更短时续签。")
+        tasks.append(("④" if root_sha else "③") + "【按需设置】整站备份邮件提醒，每周执行一次。只发提醒，不自动备份。")
+        paragraphs.insert(1, "★ 群晖站主必读\n发行说明的群晖命令已显示“建站完成”或“升级完成”时，无需再运行 install。"
+                          "通过 Container Manager 网页构建成功后，请在管理员终端运行下方的安装命令（install）。\n"
+                          "再到 DSM“控制面板 → 任务计划”设置本站任务，用户均选 root。\n"
                           + "\n".join(tasks)
-                          + "\n邮件提醒不会自动备份。可在内网维护页手动备份，无需另外设置手动备份任务。")
+                          + "\n未设置开机任务时，每次重启后都要手动启动维护服务，才能从网页发起备份、登记钥匙或恢复。"
+                          "手动备份无需另建计划任务。")
         paragraphs.insert(2, "★ 已有网站升级提醒\n升级前先完成整站备份并核验，等各项维护操作结束。"
-                          "在原项目更新 YAML 并重新构建后，请打开新生成的本说明，重新执行下方“安装或升级本站网页维护服务”中的整段安装命令。"
+                          "若在原项目手动更新 YAML 并重新构建，请打开新生成的本说明，执行下方“安装或升级本站网页维护服务”中的整段安装命令。"
                           "请在管理员终端执行，勿把安装命令填入开机任务。\n"
-                          "群晖已有任务无需重复创建。请对照下方说明逐项核对脚本和执行时间，脚本有变化时直接编辑原任务，缺少的任务再补建。")
-        paragraphs.append("★ 安装或升级本站网页维护服务（首次安装及版本升级后执行）\n在服务器终端执行 sudo -i，复制下面整段。它从本站 prepare 容器取出同版程序，"
+                          "群晖已有任务无需重复创建。每次升级后请从本说明重新复制完整的开机和巡检脚本，更新已启用的任务，并核对执行时间。")
+        paragraphs.append("★ 安装或升级本站网页维护服务（首次安装及版本升级后执行）\n若发行说明的群晖命令已显示“建站完成”或“升级完成”，请跳过本段并核对开机和巡检任务。"
+                          "网页方式建站后，先确认本轮 prepare 和 initialize 均成功退出、数据库、API 和网页均健康。保留已停止的两个一次性容器。\n"
+                          "在服务器终端执行 sudo -i，复制下面整段。它从本站 prepare 容器取出同版程序，"
                           "请先确认项目使用同一发行包的 YAML 和其中固定的镜像。命令核对 SHA-256、网址、项目及实例后安装，只为本站处理维护任务。Ubuntu 会启用本站的开机服务和证书定时任务。\n"
-                          + host_helper_command(project, url, instance, "maintenance-install.pyz", "install")
-                          + "\n★ 创建此触发任务后，群晖重启后才保持维护页面的启用状态，建议群晖设置此任务。\n"
-                          "群晖还需在“控制面板 → 任务计划 → 新增 → 触发的任务 → 用户定义的脚本”新建并启用任务。已有本站开机任务请直接核对设置。"
+                          + host_helper_command(project, url, instance, "maintenance-install.pyz", "install"))
+        paragraphs.append("★ 群晖必须设置开机任务，才能在重启后自动启动网页维护服务\n"
+                          "只用下方完整的开机脚本（boot），勿填入上方安装命令（install）。\n"
+                          "在“控制面板 → 任务计划 → 新增 → 触发的任务 → 用户定义的脚本”新建并启用任务。已有本站开机任务请直接编辑。\n"
                           f"用户选 root，事件选“开机”，名称可填 GiftLedger {project}。将下面整段粘贴到“任务设置”。"
-                          "开机与巡检脚本绑定本版程序摘要，每次升级后都要一起更新。请启用异常通知并保存运行结果。\n"
+                          "请启用异常通知并保存运行结果。\n"
                           + host_helper_command(project, url, instance, "maintenance-install.pyz", "boot"))
-        paragraphs.append("★ 群晖独立巡检\n新建计划的任务，用户选 root，每天每 5 分钟运行下方整段。"
+        paragraphs.append("★ 群晖独立巡检（强烈建议）\n新建计划的任务，用户选 root，设为每天每 5 分钟运行一次。"
                           "在 DSM 设置通知收件人，任务中启用仅在异常结束时发送运行详情，手动测试一次通知。"
                           "开机后 7 分钟内暂缓巡检。进程离线或采样过期连续两次才告警，缺少程序或绑定等异常立即报错。"
-                          "巡检不会启动备份，也不会强制重启进程。请保留已退出的 prepare 容器。"
+                          "巡检不会启动维护服务或备份。请保留已退出的 prepare 容器。"
                           "若采样异常，请检查开机任务的运行结果及原任务。设备关机或任务本身未调度时，需站外监测。\n"
                           + host_helper_command(project, url, instance, "maintenance-install.pyz", "health"))
         paragraphs.append("群晖维护资料与故障处理\n私有资料位于本站数据卷根目录下的 @giftledger-maintenance/"
                           + project + "，系统目录仅保留兼容入口。不要共享私有目录。"
-                          "确认原任务结束、站点一致后可手动运行新版开机任务，核对维护采样连续更新两次。")
+                          "确认站点一致、原任务已结束且没有待核对任务后，可在 DSM 中选中本站开机任务，点“运行”。"
+                          "若未设置开机任务，可在服务器 root 终端执行上方整段 boot 脚本。回到“站点总览”，核对维护采样连续更新两次。")
         paragraphs.append("★ Ubuntu 独立巡检\n安装命令会配置 systemd 服务和定时器。"
                           f"私有资料保存在 /var/lib/giftledger-maintenance/{project}，独立校验副本在 /etc/giftledger-maintenance/{project}。"
                           "保留已退出的 prepare 容器。启动时仅补回可验证的缺失程序和兼容入口。"
@@ -205,7 +213,7 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
                           f"/usr/bin/python3 -I {installed} status --project {quote(project)}")
         admin = f"/usr/bin/python3 -I {installed}"
         project_arg = f" --project {quote(project)}"
-        paragraphs.append("★ 群晖整站备份邮件提醒（每站一个周任务）\n"
+        paragraphs.append("★ 群晖整站备份邮件提醒（按需设置）\n每站一个周任务，只发提醒，不自动备份。\n"
             "每次整站备份失败都会单独通知。即使重试成功，前一次失败仍会通知。"
             "有账目变动满 365 天仍未被成功核验的整站备份覆盖时，周检会发邮件。此后每周提醒一次，直到备份覆盖这些变动。"
             "从第一笔未备份的变动起算，后续记账继续沿用这个起点。关掉业务页和维护页也能收信。\n"
@@ -324,7 +332,7 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
         scheduled_renew = (copy_program + "\nif " + certificate_check +
                            '; then\n  exit 0\nelse\n  rc=$?\n  [ "$rc" -eq 3 ] || exit "$rc"\nfi\n' +
                            compose + " run --rm --no-deps -T certificate auto-renew")
-        paragraphs.append("★ 创建此任务后，群晖才能自动更新网站证书，建议群晖设置此任务。\n"
+        paragraphs.append("★ 强烈建议设置每日证书检查任务\n"
                           "群晖自动续签网站证书\n在 DSM 为本站设置一次，每天检查。网站证书剩余 30 天或更短时才续签，沿用已信任的根证书。"
                           "实际换证时本站网页会短暂停用，请选平时少有人记账的时间，并与备份任务错开。\n"
                           "1. 已有本站续签任务请直接编辑。首次设置时，打开“控制面板 → 任务计划 → 新增 → 计划的任务 → 用户定义的脚本”。\n"

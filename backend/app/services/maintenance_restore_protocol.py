@@ -90,6 +90,8 @@ def public(raw, binding):
             "project",
             "instance_id",
             "code",
+            "cleanup",
+            "cleanup_code",
             "target",
             "preview",
             "result",
@@ -102,6 +104,22 @@ def public(raw, binding):
     )
     if "code" in data:
         wire.check(wire.matches(re.compile(r"[a-zA-Z0-9_-]{1,100}"), data["code"]))
+    if "cleanup" in data or "cleanup_code" in data:
+        wire.check(
+            "code" in data
+            and (
+                (
+                    state == "failed"
+                    and data.get("cleanup") in ("not_started", "completed")
+                    and "cleanup_code" not in data
+                )
+                or (
+                    state == "needs_review"
+                    and data.get("cleanup") == "needs_review"
+                    and wire.matches(re.compile(r"[a-zA-Z0-9_-]{1,100}"), data.get("cleanup_code"))
+                )
+            )
+        )
     if "target" in data or state == "awaiting_packet":
         wire.check_target(data["target"], *binding[:2])
     if "preview" in data or state in {"eligible", "applying", "succeeded"}:

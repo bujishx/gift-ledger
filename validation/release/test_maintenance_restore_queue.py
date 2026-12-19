@@ -71,7 +71,7 @@ def test_host_restart_during_apply_requires_original_job_review(queue, job):
 
 
 def test_success_after_review_removes_prior_error_from_all_receipts(queue, job):
-    job.public.update(state="needs_review", code="restore_failed")
+    job.public.update(state="needs_review", code="restore_failed", cleanup="needs_review", cleanup_code="cleanup_failed")
     job.record.update(engine_op="d"*32, confirmed=True)
     job.cfg["instance"] = "test-instance"
     job.public["preview"].update(backup_id="b"*32, gift_count=1)
@@ -81,7 +81,7 @@ def test_success_after_review_removes_prior_error_from_all_receipts(queue, job):
     with patch.object(job, "run_engine", return_value=proof), patch.object(job, "cleanup"), \
             patch.object(queue, "retire_submission"):
         job.apply()
-    assert "code" not in job.public and job.public["state"] == "succeeded"
+    assert not {"code", "cleanup", "cleanup_code"}.intersection(job.public) and job.public["state"] == "succeeded"
     assert len(job.host.publish.call_args_list) == 2
     for call in job.host.publish.call_args_list:
         assert queue.wire.unpack(call.args[2]) == job.public
@@ -106,5 +106,7 @@ def test_rejection_before_stop_allows_worker_to_continue_but_cleanup_failure_blo
         cleanup.side_effect = ValueError("temporary_restore_key_cleanup_pending")
         assert queue.tick(host, job.state, job.handles, job.cfg, job.record, job.archive, job.image)
         assert job.public["state"] == "needs_review"
-        assert job.public["code"] == "temporary_restore_key_cleanup_pending"
+        assert job.public["code"] == "dsm_web_registration_missing"
+        assert job.public["cleanup"] == "needs_review"
+        assert job.public["cleanup_code"] == "temporary_restore_key_cleanup_pending"
         retire.assert_called_once()
