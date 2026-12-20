@@ -3,12 +3,11 @@
 import base64
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
 import re
+from pathlib import Path, PurePosixPath
 from shlex import quote
 from textwrap import dedent
 from urllib.parse import urlsplit
-
 
 FILENAME = "本站维护说明.txt"
 ADDRESS = "网站地址.txt"
@@ -134,7 +133,8 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
 
 服务器维护命令在群晖的 root 任务计划、root SSH 终端或 Ubuntu 上有 Docker 权限的终端执行。Mac 和 Windows 的登记、恢复命令请在对应的站主工具目录执行。多行命令请连同括号一起复制。"""]
     paragraphs.append(f"站主指南\n安装前检查端口与网络    data/{GUIDES}/安装前检查端口与网络.txt\n"
-                      f"如何彻底删除本站    data/{GUIDES}/{deletion_guide}")
+                      f"如何彻底删除本站    data/{GUIDES}/{deletion_guide}\n"
+                      "退站前先在站外保存删除指南，保留 prepare 容器，按指南核对并记下实际目录、映像和专属卷。删除后在服务器终端复查。")
     if owner_login:
         installed = quote(f"/root/.giftledger-maintenance/{project}/maintenance-install.pyz")
         tasks = [

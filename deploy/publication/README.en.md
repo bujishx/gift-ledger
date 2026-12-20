@@ -155,4 +155,4 @@ Sites created with this release receive a root certificate valid through **31 De
 
 Site owner references in Chinese cover [account recovery](docs/站主找回账号.md) and [upgrades and rollback](docs/站主升级.md).
 
-The site’s `data/站主指南/` directory holds the offline port and network guide and the site-specific retirement guide ending in `-如何彻底删除本站.txt`. Save the retirement guide outside the site before removal. Match the project, instance and actual paths, then follow the Ubuntu or DSM steps.
+The offline port and network guide and the site-specific retirement guide are in `data/站主指南/`. Save the guide ending in `-如何彻底删除本站.txt`, maintenance notes, original YAML and verified backup off the server. Store the original key separately. **Before removing the project**, keep the site's `prepare` container, verify the instance and note paths, volumes and images. Follow the manual steps for DSM or Ubuntu and run the final read-only checks. Stop on unfinished jobs, shared references or unverified items. No cleanup utility is needed.
