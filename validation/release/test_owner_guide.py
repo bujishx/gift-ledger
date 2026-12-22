@@ -175,6 +175,15 @@ esac
         self.assertNotEqual(failed.returncode, 0)
         self.assertFalse(self.calls.exists())
 
+    def test_boot_name_with_default_project_does_not_repeat_product(self):
+        project = "giftledger"
+        with patch.object(owner_guide, "shipped_digest", return_value="ab" * 32):
+            text = owner_guide.render(project, URL, dict(IDENTITY, project=project), owner_login=True)
+        self.assertIn("名称可填“giftledger 开机维护”", text)
+        self.assertNotIn("GiftLedger giftledger", text)
+        self.assertIn("\np=giftledger\n", text)
+        self.assertIn('maintenance-install.pyz" boot --project "$p"', text)
+
     def test_dsm_overview_and_upgrade_precede_the_installer(self):
         for tls in (IDENTITY["tls"], {}):
             with self.subTest(tls=tls), patch.object(owner_guide, "shipped_digest", return_value="ab" * 32):
@@ -183,6 +192,9 @@ esac
                 self.assertIn("★ 群晖站主必读\n", overview)
                 self.assertIn("无需再运行 install", overview)
                 self.assertIn("通过 Container Manager 网页构建成功后", overview)
+                self.assertIn("prepare 和 initialize 会等待收尾", overview)
+                self.assertIn(f"名称可填“{PROJECT} 开机维护”", notes)
+                self.assertNotIn("名称可填 GiftLedger ", notes)
                 self.assertIn("①【自动启动必设】网页维护服务，每次开机执行 boot 脚本", overview)
                 self.assertIn("未设置开机任务时，每次重启后都要手动启动维护服务", overview)
                 self.assertIn("才能从网页发起备份、登记钥匙或恢复", overview)
@@ -196,6 +208,8 @@ esac
                 self.assertIn("已有任务无需重复创建", reminder)
                 self.assertIn("勿把安装命令填入开机任务", reminder)
                 self.assertIn("请跳过本段并核对开机和巡检任务", setup)
+                self.assertIn("等五个容器均健康", setup)
+                self.assertNotIn("均成功退出", setup)
                 self.assertIn('maintenance-install.pyz" install', setup)
                 self.assertNotIn(" start --project " + PROJECT, setup)
                 self.assertIn("Ubuntu 独立巡检", setup)

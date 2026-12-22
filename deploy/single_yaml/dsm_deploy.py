@@ -151,30 +151,31 @@ def bind(rows, enabled):
     raise DeployError("无法确认群晖登记的容器 ID 和启用状态：" + "、".join(missing) + "。请保留现场并检查项目。")
 
 
-def verify_volumes(project, rows):
+def verify_volumes(project, rows, engine):
     mounts = [(role, m) for role, row in rows.items() for m in row["Mounts"] if m["Type"] == "volume"]
     name = project + "_mysql_socket"
     need(sorted((k, m["Destination"]) for k, m in mounts) ==
          [("db", "/var/run/mysqld"), ("initialize", "/work/mysql"), ("prepare", "/work/mysql")]
          and all(m["Name"] == name for _, m in mounts), "数据库套接字卷归属不符。")
-    volume = json.loads(docker("volume", "inspect", name))[0]
+    volume = json.loads(engine("volume", "inspect", name))[0]
     labels = volume["Labels"]
     need(volume["Name"] == name and volume["Driver"] == "local" and not volume.get("Options")
          and labels["com.docker.compose.project"] == project
          and labels["com.docker.compose.volume"] == "mysql_socket", "数据库套接字卷登记不符。")
 
 
-def inventory(project, station, pins=None):
-    ids = docker("ps", "-aq", "--no-trunc", "--filter", "label=com.docker.compose.project=" + project).split()
+def inventory(project, station, pins=None, *, engine=None, working_dir=None):
+    engine = engine or docker
+    ids = engine("ps", "-aq", "--no-trunc", "--filter", "label=com.docker.compose.project=" + project).split()
     need(len(ids) == len(ROLES) and all(ID.fullmatch(x) for x in ids), "项目容器缺失、重复或有额外任务。")
     rows = {}
-    for row in json.loads(docker("inspect", "--type", "container", *ids)):
+    for row in json.loads(engine("inspect", "--type", "container", *ids)):
         labels = row["Config"]["Labels"]
         role = labels["com.docker.compose.service"]
         need(role in ROLES and role not in rows and row["Id"] in ids
              and labels["com.docker.compose.project"] == project
              and labels["com.docker.compose.oneoff"] == "False"
-             and labels["com.docker.compose.project.working_dir"] == str(station)
+             and labels["com.docker.compose.project.working_dir"] == (working_dir or str(station))
              and row["Name"] == "/" + project + "-" + role + "-1", "项目、容器或目录归属不符。")
         for mount in row["Mounts"]:
             if mount["Type"] == "bind":
@@ -191,12 +192,39 @@ def inventory(project, station, pins=None):
                  for m in rows["prepare"]["Mounts"])
          and any(m["Destination"] == "/var/lib/mysql" and m["Source"] == str(station / "data/mysql_data")
                  for m in rows["db"]["Mounts"]), "准备容器或数据库挂载不符。")
-    verify_volumes(project, rows)
+    verify_volumes(project, rows, engine)
     return rows
 
 
 def identities(rows):
     return {k: v["Id"] for k, v in rows.items()}
+
+
+def wait_job(row):
+    return "GIFTLEDGER_JOB_WAIT=1" in row.get("Config", {}).get("Env", [])
+
+
+def started(row):
+    stamp = row["State"]["StartedAt"]
+    need(stamp.endswith("Z") and not stamp.startswith("0001-"), "容器启动时间无效。")
+    date, _, fraction = stamp[:-1].partition(".")
+    return int(datetime.fromisoformat(date + "+00:00").timestamp()) * 10**9 + int(fraction.ljust(9, "0"))
+
+
+def proof(row, role, project=None, instance=None):
+    health = row["State"]["Health"]
+    log = health.get("Log") or []
+    need(health["Status"] == "healthy" and log and log[-1]["ExitCode"] == 0,
+         role + " 缺少本次成功回执。")
+    try:
+        name, site, sid, container, when = json.loads(log[-1]["Output"])
+    except (TypeError, ValueError, KeyError):
+        raise DeployError(role + " 成功回执无法核实。") from None
+    need(name == role and site == row["Config"]["Labels"]["com.docker.compose.project"]
+         and (project is None or site == project) and (instance is None or instance == sid)
+         and container == row["Id"][:12] and type(when) is int and started(row) <= when <= time.time_ns(),
+         role + " 回执不属于本站本次启动。")
+    return when
 
 
 def phase(rows, before):
@@ -208,7 +236,7 @@ def phase(rows, before):
         need(not state["OOMKilled"], name + " 被内存不足终止。")
         need(state["StartedAt"] != before[name]["State"]["StartedAt"]
              and not state["StartedAt"].startswith("0001-"), name + " 没有本轮执行记录，无法核实。")
-        if name in JOBS:
+        if name in JOBS and not wait_job(rec):
             need(state["Status"] == "exited" and state["ExitCode"] == 0 and rec["RestartCount"] == 0,
                  name + " 未成功完成，退出码 " + str(state["ExitCode"]) + "。请查容器日志。")
             need(not state["FinishedAt"].startswith("0001-"), name + " 没有完成记录，无法核实。")
@@ -216,6 +244,13 @@ def phase(rows, before):
             need(state["Status"] == "running" and rec["RestartCount"] == 0, name + " 未正常持续运行。")
             if state.get("Health", {}).get("Status") != "healthy":
                 pending.append(name)
+    if any(wait_job(rows[k]) for k in JOBS):
+        need(all(wait_job(rows[k]) for k in JOBS), "两项任务的版本不一致。")
+        if not pending:
+            need(proof(rows["prepare"], "prepare") <= started(rows["db"]) <= started(rows["initialize"])
+                 and proof(rows["initialize"], "initialize") <= started(rows["api"]) <= started(rows["web"]),
+                 "无法核对本次任务完成时间与服务启动顺序。")
+        return pending
     def stamp(role, field="StartedAt"):
         return datetime.fromisoformat(rows[role]["State"][field].split(".")[0].rstrip("Z"))
     need(stamp("prepare") <= stamp("prepare", "FinishedAt") <= stamp("db") <= stamp("initialize")
@@ -371,21 +406,32 @@ def build(project, station, pid, pins, before):
 
 
 def check_https(station, project, instance, ip, port):
-    ca = read(station / "data" / (project + "-" + instance[:8] + "-本站根证书.cer"))
     identity = json.loads(read(station / "data/root_config/site/control/identity.json"))
-    need(identity["tls"]["root_sha256"] == sha(ca) and identity["tls"]["host"] == ip, "原站根证书或地址不一致。")
+    tls = identity["tls"]
+    need(identity["project"] == project and identity["instance_id"] == instance and tls["host"] == ip,
+         "站点实例或证书地址不一致。")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.load_verify_locations(cadata=ca)
+    if "profile" in tls or "root_sha256" in tls:
+        ca = read(station / "data" / (project + "-" + instance[:8] + "-本站根证书.cer"))
+        need(tls["root_sha256"] == sha(ca), "本站根证书与记录不一致。")
+        ctx.load_verify_locations(cadata=ca)
+    else:
+        # Early sites pinned their public PEM certificate instead of a site CA.
+        cert = read(station / "data/本站公开证书.crt")
+        need(tls["certificate_sha256"] == sha(cert), "本站公开证书与记录不一致。")
+        ctx.load_verify_locations(cadata=cert.decode("ascii"))
     conn = http.client.HTTPSConnection(ip, int(port), timeout=10, context=ctx)
     try:
         conn.request("GET", "/maintenance")
         need(conn.getresponse().status == 200, "内网 HTTPS 维护页未通过检查。")
+    except (OSError, http.client.HTTPException):
+        raise DeployError("内网 HTTPS 维护页无法核实。请检查网址、证书及网页服务。") from None
     finally:
         conn.close()
 
 
 def install(station, project, origin, instance, cid):
-    # The source is the verified, stopped, digest-pinned prepare container.
+    # Source is the verified digest-pinned prepare container, ready for finalization.
     with tempfile.TemporaryDirectory(prefix="giftledger-deploy-", dir="/tmp") as folder:
         helper = Path(folder) / "maintenance-install.pyz"
         docker("cp", cid + ":/opt/gift-ledger-install/maintenance-install.pyz", str(helper))
@@ -503,7 +549,8 @@ def deploy(station, data, settings, refs):
          and registered(before, False), "启动前容器或登记发生变化。")
     print("容器登记已核对。正在构建并等待网站就绪。", flush=True)
     rows = build(project, station, pid, pins, before)
-    bind(rows, True)
+    if not wait_job(rows["prepare"]):
+        bind(rows, True)
     instance = site_id(station, project)
     need(not previous or previous == instance, "升级前后实例不一致，已停止后续步骤。")
     check_https(station, project, instance, ip, port)

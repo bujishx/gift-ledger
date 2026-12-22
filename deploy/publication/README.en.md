@@ -25,7 +25,9 @@ After success, skip the separate maintenance installation below. Configure or up
 
 **GUI alternative.** For a new site, use Container Manager → Project → Create. Select the folder and its existing YAML and use the same project name as `site_name`. Then install web maintenance separately.
 
-**Unexpected stop notification.** The one-time jobs `prepare` and `initialize` prepare site files and initialize or migrate the database. Keep both stopped containers if the latest build succeeded, both jobs exited with code 0 without an out-of-memory termination, all three long-running services are healthy and the LAN maintenance page opens. Investigate missing evidence, nonzero exits, repeated restarts or unhealthy services. Keep DSM alerts enabled.
+**After a GUI build on Synology or a Compose build on Ubuntu**, wait for five healthy containers, then run the installation command (`install`) in the site maintenance notes. This also applies to rebuilds and upgrades. After preparing files and initializing or migrating the database, `prepare` and `initialize` wait for the installer to verify the site and stop them normally. Keep both containers. Finish installation before building again.
+
+**Unexpected stop notification.** Check the latest build and container logs. Verify both jobs exited with code 0 without an out-of-memory termination, all three long-running services are healthy and the LAN maintenance page opens. Preserve the site and investigate missing evidence, nonzero exits, repeated restarts or unhealthy services before proceeding. Keep DSM alerts enabled.
 
 For a second independent site on the same host, choose a different project name, another available HTTPS port and a separate empty folder. Both sites can use the same LAN IP. By default each site's data and backups are stored under its own folder.
 

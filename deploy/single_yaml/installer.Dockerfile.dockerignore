@@ -14,6 +14,7 @@
 !deploy/release/assets/schema_v2_s011.sql
 !deploy/release/assets/verify_schema.py
 !deploy/single_yaml/
+!deploy/single_yaml/job_ready.py
 !deploy/single_yaml/single_yaml_site.py
 !deploy/single_yaml/owner_guide.py
 !deploy/single_yaml/station_guides.py

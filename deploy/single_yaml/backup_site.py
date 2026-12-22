@@ -493,6 +493,8 @@ def main():
         single_yaml_site.main()
         site_directories()
         site_about.prepare(single_yaml_site.DATA.parent)
+        import job_ready
+        job_ready.completed("prepare")
     elif sys.argv[1:] in (["refresh-guide"], ["rollback-public-files"]):
         single_yaml_site.main()
     elif sys.argv[1:] == ["backup"]:

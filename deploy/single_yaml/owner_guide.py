@@ -145,7 +145,7 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
             tasks.append("③【强烈建议】网站证书自动续签，每天检查一次，剩余 30 天或更短时续签。")
         tasks.append(("④" if root_sha else "③") + "【按需设置】整站备份邮件提醒，每周执行一次。只发提醒，不自动备份。")
         paragraphs.insert(1, "★ 群晖站主必读\n发行说明的群晖命令已显示“建站完成”或“升级完成”时，无需再运行 install。"
-                          "通过 Container Manager 网页构建成功后，请在管理员终端运行下方的安装命令（install）。\n"
+                          "通过 Container Manager 网页构建成功后，prepare 和 initialize 会等待收尾。请在管理员终端运行下方的安装命令（install）。程序会核对本站并正常停止这两项任务，请勿手动停止或删除。\n"
                           "再到 DSM“控制面板 → 任务计划”设置本站任务，用户均选 root。\n"
                           + "\n".join(tasks)
                           + "\n未设置开机任务时，每次重启后都要手动启动维护服务，才能从网页发起备份、登记钥匙或恢复。"
@@ -155,14 +155,14 @@ def render(project, url, identity, *, project_dir=None, site_dir=".", config_fil
                           "请在管理员终端执行，勿把安装命令填入开机任务。\n"
                           "群晖已有任务无需重复创建。每次升级后请从本说明重新复制完整的开机和巡检脚本，更新已启用的任务，并核对执行时间。")
         paragraphs.append("★ 安装或升级本站网页维护服务（首次安装及版本升级后执行）\n若发行说明的群晖命令已显示“建站完成”或“升级完成”，请跳过本段并核对开机和巡检任务。"
-                          "网页方式建站后，先确认本轮 prepare 和 initialize 均成功退出、数据库、API 和网页均健康。保留已停止的两个一次性容器。\n"
+                          "群晖网页或 Ubuntu 首次建站、重新构建或升级后，等五个容器均健康再运行下方命令。prepare 和 initialize 完成工作后会等待，命令会核对并正常停止它们。已停止的容器请保留。\n"
                           "在服务器终端执行 sudo -i，复制下面整段。它从本站 prepare 容器取出同版程序，"
                           "请先确认项目使用同一发行包的 YAML 和其中固定的镜像。命令核对 SHA-256、网址、项目及实例后安装，只为本站处理维护任务。Ubuntu 会启用本站的开机服务和证书定时任务。\n"
                           + host_helper_command(project, url, instance, "maintenance-install.pyz", "install"))
         paragraphs.append("★ 群晖必须设置开机任务，才能在重启后自动启动网页维护服务\n"
                           "只用下方完整的开机脚本（boot），勿填入上方安装命令（install）。\n"
                           "在“控制面板 → 任务计划 → 新增 → 触发的任务 → 用户定义的脚本”新建并启用任务。已有本站开机任务请直接编辑。\n"
-                          f"用户选 root，事件选“开机”，名称可填 GiftLedger {project}。将下面整段粘贴到“任务设置”。"
+                          f"用户选 root，事件选“开机”，名称可填“{project} 开机维护”。将下面整段粘贴到“任务设置”。"
                           "请启用异常通知并保存运行结果。\n"
                           + host_helper_command(project, url, instance, "maintenance-install.pyz", "boot"))
         paragraphs.append("★ 群晖独立巡检（强烈建议）\n新建计划的任务，用户选 root，设为每天每 5 分钟运行一次。"

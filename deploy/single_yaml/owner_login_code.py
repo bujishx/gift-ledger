@@ -208,10 +208,11 @@ def has_mount(item, target, source, writable):
             and matches[0]["RW"] is writable)
 
 
-def verify_prepare(item, station, site, ip, port):
+def verify_prepare(item, station, site, ip, port, *, pending=False):
     env = item["Config"]["Env"]
     expect = {"GIFTLEDGER_PROJECT": site["project"], "GIFTLEDGER_SITE_IP": ip, "GIFTLEDGER_HTTPS_PORT": port}
-    require(item["State"]["Status"] == "exited" and item["State"]["ExitCode"] == 0
+    expected = "running" if pending else "exited"
+    require(item["State"]["Status"] == expected and item["State"]["ExitCode"] == 0
             and item["Config"]["Cmd"] == ["prepare"] and item["HostConfig"]["ReadonlyRootfs"] is True
             and has_mount(item, "/station", station, True)
             and all([s for s in env if s.startswith(k + "=")] == [k + "=" + v] for k, v in expect.items()),

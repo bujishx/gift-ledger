@@ -14,7 +14,7 @@ def build(backup, output):
         sys.path.pop(0)
     instant = source_time(root / "build_maintenance_install.py")
     files = {name: (root / name).read_bytes() for name in
-             ("maintenance_install.py", "dsm_maintenance.py", "ubuntu_maintenance.py",
+             ("maintenance_install.py", "finish_jobs.py", "dsm_deploy.py", "dsm_maintenance.py", "ubuntu_maintenance.py",
               "maintenance_host.py", "owner_login_code.py", "ubuntu_certificate_timer.py")}
     files["dsm-backup.pyz"] = Path(backup).read_bytes()
     files["__main__.py"] = b"from maintenance_install import main\nraise SystemExit(main())\n"

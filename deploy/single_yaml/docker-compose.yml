@@ -73,14 +73,26 @@ x-installer: &installer
     - /tmp:rw,noexec,nosuid,nodev,size=128m
     - /var/lib/mysql:rw,noexec,nosuid,nodev,size=16m
 
+# 仅这两项在工作完成后放弃 root 权限，等待宿主核验并正常停止。
+x-install-job: &install-job
+  <<: *installer
+  cap_add: [CHOWN, FOWNER, DAC_OVERRIDE, SETUID, SETGID]
+  healthcheck:
+    test: ["CMD", "cat", "/tmp/giftledger-ready.json"]
+    interval: 5s
+    timeout: 4s
+    retries: 12
+    start_period: 10m
+
 services:
   prepare:
-    <<: *installer
+    <<: *install-job
     image: giftledger-candidate/backup:1.5.0-stage5-r1
     labels:
       io.giftledger.release-images: ""
     environment:
       <<: *site
+      GIFTLEDGER_JOB_WAIT: "1"
       GIFTLEDGER_PROJECT_DIR: "${GIFTLEDGER_PROJECT_DIR:-}"
       GIFTLEDGER_SITE_DIR: "${GIFTLEDGER_SITE_DIR:-.}"
       GIFTLEDGER_OWNER_MAINTENANCE_GUIDE: "1"
@@ -162,7 +174,7 @@ services:
     restart: unless-stopped
     mem_limit: 1g
     depends_on:
-      prepare: {condition: service_completed_successfully}
+      prepare: {condition: service_healthy}
     environment:
       MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
       MYSQL_ROOT_HOST: localhost
@@ -180,8 +192,10 @@ services:
       retries: 30
       start_period: 20s
   initialize:
-    <<: *installer
-    environment: *app
+    <<: *install-job
+    environment:
+      <<: *app
+      GIFTLEDGER_JOB_WAIT: "1"
     # Restarting the whole project can start this job while MySQL is still opening its socket.
     entrypoint:
       - /bin/sh
@@ -216,7 +230,7 @@ services:
     security_opt: [no-new-privileges:true]
     depends_on:
       db: {condition: service_healthy}
-      initialize: {condition: service_completed_successfully}
+      initialize: {condition: service_healthy}
     environment:
       <<: *app
       GIFT_LEDGER_REVERSE_PROXY_ORIGIN: *url

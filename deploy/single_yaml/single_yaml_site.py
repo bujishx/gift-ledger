@@ -442,7 +442,11 @@ def run():
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        result = main()
+        if result == 0 and sys.argv[1:] == ["initialize"]:
+            import job_ready
+            job_ready.completed("initialize")
+        sys.exit(result)
     except Exception as exc:
         # Database-driver exceptions can contain connection or SQL parameters.
         # Only show our own actionable messages and the legacy safe error codes.

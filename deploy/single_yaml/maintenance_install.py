@@ -129,6 +129,8 @@ def read_package(package):
         allowed = set(MEMBERS) | {"__main__.py", "maintenance_install.py"}
         items = z.infolist()
         # Previously installed archives predate the DSM recovery module.
+        if "finish_jobs.py" in z.namelist():
+            allowed.update(("finish_jobs.py", "dsm_deploy.py"))
         if "dsm_maintenance.py" in z.namelist():
             allowed.add("dsm_maintenance.py")
         if "ubuntu_maintenance.py" in z.namelist():
@@ -161,7 +163,9 @@ def discover(project, instance, origin, station, package):
     kind, binary = platform()
     driver = [binary, "--host", owner.DOCKER_SOCKET]
     prepare = owner.service(driver, project, "prepare")
-    owner.verify_prepare(prepare, station, binding, ip, port)
+    import dsm_deploy as deploy
+    pending = deploy.wait_job(prepare) and prepare["State"]["Status"] == "running"
+    owner.verify_prepare(prepare, station, binding, ip, port, pending=pending)
     need(prepare.get("Name") == "/" + project + "-prepare-1" and not prepare["State"].get("OOMKilled")
          and host.IMAGE.fullmatch(prepare["Image"]), "prepare_identity_mismatch")
     need(all(m["Destination"] in {"/station","/work/mysql","/tmp","/var/lib/mysql"} for m in prepare["Mounts"]),
@@ -178,6 +182,15 @@ def discover(project, instance, origin, station, package):
     release = host.release_metadata(prepare["Config"]["Labels"])
     if release is not None:
         record["release_images"] = release
+    if deploy.wait_job(prepare):
+        import finish_jobs
+        try:
+            finish_jobs.finish(driver, kind, project, station, instance, ip, port, prepare, release)
+        except deploy.DeployError as exc:
+            raise owner.RecoveryError(str(exc)) from None
+        final = owner.service(driver, project, "prepare")
+        need(finish_jobs.identity(final) == finish_jobs.identity(prepare), "prepare_image_changed")
+        owner.verify_prepare(final, station, binding, ip, port)
     return record
 
 
