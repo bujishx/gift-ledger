@@ -1,6 +1,20 @@
-# GiftLedger
+<p align="center"><img src="frontend/public/brand-mark.png" width="72" alt=""></p>
+<h1 align="center">GiftLedger</h1>
+<p align="center"><strong>A family ledger for gifts given and received, hosted at home.</strong></p>
 
-A self-hosted gift ledger for your LAN or VPN. The initial release supports Linux/amd64 on Ubuntu and Synology Container Manager. [简体中文](README.md)
+[Download](https://github.com/bujishx/gift-ledger/releases/latest) · [30-second demo](docs/preview/statistics-demo.gif) · [Installation](#install) · [Backup and restore](#back-up-and-restore-in-a-browser) · [简体中文](README.md)
+
+How much did you give at a wedding? Who brought gifts for a first birthday? Look up a person or an occasion to find both cash gifts and physical presents.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/preview/stats-1536-dark.png"><img src="docs/preview/stats-1536-light.png" width="70%" alt="Monthly gift totals on desktop"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="docs/preview/ledger-390-dark.png"><img src="docs/preview/ledger-390-light.png" width="26%" alt="Gift entries on mobile"></picture></p>
+
+_Monthly totals on desktop and individual entries on mobile. These screenshots show the actual interface with fictional names and sample data._
+
+| Record | Look up | Explore |
+| --- | --- | --- |
+| Pick an occasion and record cash, items and notes. | Filter by name, relationship or return-gift status. | Review income, spending and net totals, then open the entries behind a figure. |
+
+Runs on **Synology Container Manager** and **Ubuntu with Docker Compose** (Linux/amd64). Access it on your home network or VPN.
 
 ## Install
 
