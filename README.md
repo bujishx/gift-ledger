@@ -1,6 +1,20 @@
-# 往来有礼
+<p align="center"><img src="frontend/public/brand-mark.png" width="72" alt=""></p>
+<h1 align="center">往来有礼</h1>
+<p align="center"><strong>把每一份心意，记在自己家的服务器上。</strong></p>
 
-在家中局域网或 VPN 上为自己和家人部署礼金账本。首版支持 Linux/amd64 的 Ubuntu 与群晖 Container Manager。[English](README.en.md)
+[下载安装](https://github.com/bujishx/gift-ledger/releases/latest) · [观看 30 秒演示](docs/preview/statistics-demo.gif) · [部署指南](#安装) · [备份与恢复](#在浏览器备份与恢复) · [English](README.en.md)
+
+上次婚礼随了多少礼？孩子周岁时，亲友送过哪些礼物？按联系人或事件翻看往来记录，现金和实物都能记。
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/preview/stats-1536-dark.png"><img src="docs/preview/stats-1536-light.png" width="70%" alt="桌面端月度礼金收支趋势"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="docs/preview/ledger-390-dark.png"><img src="docs/preview/ledger-390-light.png" width="26%" alt="手机端的礼金和实物明细"></picture></p>
+
+_桌面端查看月度收支，手机端翻阅记账明细。截图来自本地运行的前端，所示姓名与账目均为虚构。_
+
+| 记一笔 | 查往来 | 看趋势 |
+| --- | --- | --- |
+| 选中事件，记录收到或随出的礼金、实物和备注。 | 按姓名、关系或回礼情况筛选，查看历次记录。 | 按时间段查看收支和差额，再从统计页回到明细。 |
+
+支持 **群晖 Container Manager** 和 **Ubuntu + Docker Compose**（Linux/amd64）。在家庭局域网或 VPN 内使用。
 
 ## 安装
 
